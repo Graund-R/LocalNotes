@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="LocalNotes" android:icon="@drawable/notebook" android:allowBackup="false" android:enableOnBackInvokedCallback="false" android:theme="@style/AppTheme" android:supportsRtl="true">
+        <activity android:name=".Editor" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".Home" android:exported="true">
+            <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+        </activity>
+    </application>
+</manifest>

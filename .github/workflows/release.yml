@@ -1,0 +1,29 @@
+name: Publish signed Android build
+on:
+  push:
+    branches: ['delivery/**']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Verify the offline signature and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#delivery/}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          apk="dist/LocalNotes-$version.apk"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/cert.txt"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $(cat signing-certificate.sha256)" "$RUNNER_TEMP/cert.txt"
+          "$bt/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -E "^package: name='ru.graund.localnotes' .*versionName='$version' " "$RUNNER_TEMP/badging.txt"
+          git diff --exit-code HEAD^ HEAD -- . ':(exclude)dist'
+          gh release create "v$version" "$apk" --target "$(git rev-parse HEAD^)" --prerelease --title "LocalNotes $version" --notes "Тестовая версия для Android. APK подписан постоянным ключом LocalNotes."
