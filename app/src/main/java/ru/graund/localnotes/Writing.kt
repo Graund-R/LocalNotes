@@ -8,6 +8,31 @@ import kotlin.math.abs
 
 internal class Writing(context: Context) : EditText(context) {
     var tapped: (Int) -> Boolean = { false }
+    companion object {
+        private var internalCopy: Pair<String,String>? = null
+    }
+    fun hasCopy() = internalCopy!=null
+    fun pasteCopy() {
+        val (body,marks) = internalCopy ?: return
+        val from = minOf(selectionStart,selectionEnd).coerceAtLeast(0)
+        val to = maxOf(selectionStart,selectionEnd).coerceAtLeast(from)
+        text.replace(from,to,Documents.decode(body,marks))
+        setSelection(from+body.length)
+    }
+    override fun onTextContextMenuItem(id: Int): Boolean {
+        if ((id==android.R.id.cut || id==android.R.id.copy) && hasSelection()) {
+            val a = minOf(selectionStart,selectionEnd)
+            val b = maxOf(selectionStart,selectionEnd)
+            if (b-a>100_000 || text.getSpans(a,b,Tag::class.java).isNotEmpty()) {
+                val piece = android.text.SpannableStringBuilder(text,a,b)
+                internalCopy = piece.toString() to Documents.encode(piece)
+                if (id==android.R.id.cut) text.delete(a,b)
+                context.notice("Скопировано в LocalNotes. Вставка доступна в меню заметки.")
+                return true
+            }
+        }
+        return super.onTextContextMenuItem(id)
+    }
     private val inertia = OverScroller(context)
     private var startY = 0f
     private var startX = 0f

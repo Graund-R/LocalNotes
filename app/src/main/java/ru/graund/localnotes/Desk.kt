@@ -53,6 +53,7 @@ internal object Changes {
         timer.postDelayed({ pending.remove(change); render() },10000)
         render()
     }
+    fun clear() { pending.clear(); render() }
     fun render() {
         pending.removeAll { it.expires <= SystemClock.elapsedRealtime() }
         active?.showChange(pending.lastOrNull())
@@ -85,6 +86,11 @@ abstract class Desk : Activity() {
     }
     internal fun showChange(change: Pending?) {
         banner?.let { frame.removeView(it) }
+        frame.getChildAt(0)?.let { main ->
+            val params = main.layoutParams as FrameLayout.LayoutParams
+            params.bottomMargin = if (change == null) 0 else dp(76)
+            main.layoutParams = params
+        }
         banner = null
         if (change == null) return
         val bar = row().apply {
@@ -115,6 +121,7 @@ abstract class Desk : Activity() {
             runOnUiThread {
                 result.onFailure { applicationContext.notice(it.message ?: "Не удалось изменить заметки") }
                 result.onSuccess { undo ->
+                    if (label=="Копия восстановлена") Changes.clear()
                     Changes.push(label) {
                         Notes.io.execute {
                             val reverted = runCatching(undo)

@@ -110,4 +110,36 @@ class UpgradeTest {
         }
         context.settings.edit().clear().commit()
     }
+
+    @Test fun collapsedBlockAndLargeInternalCopySurviveReopen() {
+        val db = Notes.get(context)
+        val note = Note(uid(),"Скрытое","А"+OBJECT+"Б",1,
+            """[{"k":"block","name":"Раздел","body":"Найди меня","a":1,"b":2,"id":"b"}]""")
+        db.save(note)
+        val intent = Intent(context,Editor::class.java).putExtra("id",note.id)
+        ActivityScenario.launch<Editor>(intent).use { screen ->
+            idle()
+            screen.onActivity { editor ->
+                val field = views(editor.window.decorView).filterIsInstance<Writing>().single()
+                assertEquals(1,field.text.getSpans(0,field.length(),Tag::class.java).size)
+                field.append("Я".repeat(100001))
+                field.setSelection(3,field.length())
+                assertTrue(field.onTextContextMenuItem(android.R.id.cut))
+                assertEquals(3,field.length())
+                field.setSelection(3)
+                field.pasteCopy()
+                assertEquals(100004,field.length())
+            }
+            screen.recreate()
+            idle()
+            screen.onActivity { editor ->
+                val field = views(editor.window.decorView).filterIsInstance<Writing>().single()
+                assertEquals(100004,field.length())
+                assertEquals(1,field.text.getSpans(0,field.length(),Tag::class.java).size)
+            }
+        }
+        idle()
+        assertTrue(db.cards("найди меня").any { it.id==note.id })
+        context.settings.edit().remove("open").commit()
+    }
 }

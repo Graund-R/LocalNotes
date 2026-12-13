@@ -80,6 +80,28 @@ class Editor : Desk() {
         tools.addView(action("↶","Отменить ввод") { focused().onTextContextMenuItem(android.R.id.undo) })
         tools.addView(action("↷","Повторить ввод") { focused().onTextContextMenuItem(android.R.id.redo) })
         tools.addView(action("Найти") { if (ready) search() })
+        val commands = (0 until tools.childCount).map { tools.getChildAt(it) as Button }
+        commands.forEachIndexed { index,button ->
+            button.visibility = if (settings.getBoolean("tool_$index",true)) View.VISIBLE else View.GONE
+        }
+        tools.addView(action("⚙","Настроить панель") {
+            val enabled = BooleanArray(commands.size) { commands[it].visibility==View.VISIBLE }
+            android.app.AlertDialog.Builder(this).setTitle("Панель редактора")
+                .setMultiChoiceItems(commands.map { it.contentDescription.toString() }.toTypedArray(),enabled) { _,i,on -> enabled[i]=on }
+                .setNegativeButton("Отмена",null).setPositiveButton("Применить") { _,_ ->
+                    val old = commands.map { it.visibility==View.VISIBLE }
+                    fun applyButtons(values: List<Boolean>) {
+                        val prefs = settings.edit()
+                        commands.forEachIndexed { i,button ->
+                            prefs.putBoolean("tool_$i",values[i])
+                            button.visibility = if (values[i]) View.VISIBLE else View.GONE
+                        }
+                        prefs.apply()
+                    }
+                    applyButtons(enabled.toList())
+                    Changes.push("Панель изменена") { applyButtons(old) }
+                }.show()
+        })
         root.addView(HorizontalScrollView(this).apply { addView(tools); setBackgroundColor(surface) })
         body.tapped = { offset -> tap(offset) }
         content(root)
@@ -182,7 +204,21 @@ class Editor : Desk() {
     private fun message(value: String) = notice(value)
     private fun actions() {
         val actions = linkedMapOf<String,()->Unit>(
-            "Цвет карточки" to { choice("Цвет карточки",tintNames) { color=it; paintStrip(); edited() } },
+            "Цвет карточки" to { choice("Цвет карточки",tintNames) { next ->
+                val old = color
+                if (next != old) {
+                    color=next; paintStrip(); edited()
+                    Changes.push("Цвет изменён") {
+                        val active=Changes.active
+                        if (active is Editor && active.noteId==noteId) {
+                            active.color=old; active.paintStrip(); active.edited()
+                        } else Notes.io.execute {
+                            db.patch(listOf(noteId)) { android.content.ContentValues().apply { put("color",old) } }
+                            runOnUiThread { Changes.active?.reload() }
+                        }
+                    }
+                }
+            } },
             "Свернуть всё" to { toggleAll(false) },
             "Раскрыть всё" to { toggleAll(true) },
             "Оглавление" to { outline() },
@@ -198,6 +234,7 @@ class Editor : Desk() {
             "Новая заметка из выделения" to { extract() },
             "История версий" to { history() }
         )
+        if (body.hasCopy()) actions["Вставить из LocalNotes"] = { body.pasteCopy(); photos() }
         if (blockClip != null) actions["Вставить блок"] = { insert(clipCopy()) }
         if (loadedState==NORMAL) actions["В архив"] = { sendTo(ARCHIVE) }
         if (loadedState==ARCHIVE) actions["Вернуть из архива"] = { sendTo(NORMAL) }
@@ -205,6 +242,20 @@ class Editor : Desk() {
         choice("Заметка",actions.keys.toList()) { actions.values.elementAt(it)() }
     }
     private var loadedState = NORMAL
+    override fun reload() {
+        if (!ready || isFinishing) return
+        work({
+            db.readableDatabase.rawQuery("SELECT state FROM notes WHERE id=?",arrayOf(noteId)).use {
+                if (it.moveToFirst()) it.getInt(0) else null
+            }
+        }) { current ->
+            if (current==null || current==TRASH || current==PURGE) {
+                ready=false
+                prefs.edit().remove("open").apply()
+                finish()
+            } else loadedState=current
+        }
+    }
     private fun sendTo(dest: Int) {
         if (heading.length()==0 && body.length()==0 && revision==0L && intent.getStringExtra("id")==null) { closeEditor(); return }
         save()
@@ -213,8 +264,9 @@ class Editor : Desk() {
     }
     private fun insert(value: CharSequence) {
         val a = start
+        val b = end
         body.requestFocus()
-        text.replace(a,end,value)
+        text.replace(a,b,value)
         body.setSelection((a+value.length).coerceAtMost(text.length))
         photos()
     }
@@ -226,6 +278,16 @@ class Editor : Desk() {
             mutate("Создана заметка из выделения",{ create(note,intent.getStringExtra("parent").orEmpty()) })
         }
     }
+    private fun setPreview(element: String, kind: String) {
+        save()
+        mutate("Предпросмотр обновлён",{
+            patch(listOf(noteId)) { c ->
+                android.content.ContentValues().apply {
+                    put("style",c.style.json().put("preview",5).put("source",element).put("kind",kind).toString())
+                }
+            }
+        })
+    }
     private fun history() {
         save()
         work({ db.versions(noteId) }) { versions ->
@@ -233,7 +295,12 @@ class Editor : Desk() {
             choice("История",versions.map { java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.second)) }) { index ->
                 work({ db.version(noteId,versions[index].first) }) { old ->
                     val oldText = Documents.plain(old)
-                    val summary = "${oldText.length} символов, сейчас ${text.length}\n\n"+oldText.take(4000)
+                    val now = Documents.plain(Note(noteId,"",text.toString(),color,Documents.encode(text)))
+                    val first = oldText.commonPrefixWith(now).length
+                    val summary = if (oldText==now) "Текст совпадает" else
+                        "${oldText.length} символов, сейчас ${now.length}\nПервое отличие на позиции ${first+1}\n\nБыло\n" +
+                        oldText.drop(first.coerceAtLeast(60)-60).take(1000) + "\n\nСейчас\n" +
+                        now.drop(first.coerceAtLeast(60)-60).take(1000)
                     confirm(old.title.ifBlank { "Предыдущая версия" },summary,"Восстановить") {
                         val before = Note(noteId,heading.text.toString(),text.toString(),color,Documents.encode(text))
                         restoreNote(old)
@@ -400,9 +467,10 @@ class Editor : Desk() {
     private fun clipCopy() = marker(Tag(JSONObject(blockClip!!).put("id",uid())))
     private fun blockMenu(tag: Tag) {
         val open = tag.info.optBoolean("open")
-        val opts = listOf(if (open) "Свернуть" else "Раскрыть","Переименовать","В обычный текст","Копировать","Вырезать","В отдельную заметку","Удалить блок")
+        val opts = listOf(if (open) "Свернуть" else "Раскрыть","Переименовать","В обычный текст","Копировать","Вырезать","В отдельную заметку","Удалить блок","Показывать на карточке")
         choice(tag.name,opts) { mode ->
             if (mode==0) { fold(tag,!open); photos(); return@choice }
+            if (mode==7) { setPreview(tag.info.getString("id"),"block"); return@choice }
             val a = text.getSpanStart(tag)
             if (a<0) return@choice
             if (mode==1) {
@@ -489,7 +557,7 @@ class Editor : Desk() {
     }
     private fun photoMenu(tag: Tag) {
         val pos = text.getSpanStart(tag)
-        choice("Изображение",listOf("Открыть","Размер","Подпись","Выравнивание","Перенести выше","Перенести ниже","Заменить","Удалить")) { mode ->
+        choice("Изображение",listOf("Открыть","Размер","Подпись","Выравнивание","Перенести выше","Перенести ниже","Заменить","Удалить","Кадрировать","Показывать на карточке")) { mode ->
             when (mode) {
                 0 -> {
                     val view = ImageView(this).apply { adjustViewBounds=true; setImageBitmap(tag.image) }
@@ -514,6 +582,14 @@ class Editor : Desk() {
                     text.delete(pos,pos+1); text.insert(if (dest>pos) dest-1 else dest,marker(tag)); photos()
                 }
                 6 -> { replacing=tag.info.getString("id"); pick(3,"image/*") }
+                8 -> choice("Пропорции",listOf("Оригинал","Квадрат","4 ∶ 3","16 ∶ 9","3 ∶ 4")) { index ->
+                    choice("Область кадра",listOf("Начало","Центр","Конец")) { anchor ->
+                        tag.info.put("aspect",listOf(0.0,1.0,4.0/3,16.0/9,0.75)[index])
+                        tag.info.put("anchor",anchor*50)
+                        photos(); edited()
+                    }
+                }
+                9 -> setPreview(tag.info.getString("id"),"photo")
                 7 -> confirm("Удалить изображение?","Оно исчезнет из заметки.","Удалить") { text.delete(pos,pos+1) }
             }
         }

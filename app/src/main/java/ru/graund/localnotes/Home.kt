@@ -314,7 +314,7 @@ class Home : Desk() {
             val fg = s.optInt("fg",if (s.has("bg")) contrast(bg) else ink)
             val tile = panel(bg,18)
             if (s.has("end")) { tile.orientation = GradientDrawable.Orientation.TL_BR; tile.colors = intArrayOf(bg,s.getInt("end")) }
-            if (item.id in selected) tile.setStroke(dp(3),pine)
+            if (item.id in selected) tile.setStroke(dp(3),contrast(bg))
             box.background = tile
             val key = s.optString("photo")
             if (key.isNotEmpty()) backgroundPhoto(box,key,s,tile,item.id)
@@ -331,10 +331,11 @@ class Home : Desk() {
             box.addView(top)
             if (!item.folder) {
                 val preview = s.optInt("preview",0)
+                if (preview==5) livePreview(box,item,s,fg)
                 val lines = item.preview.lines()
                 val checks = lines.filter { it.trimStart().startsWith("☐") || it.trimStart().startsWith("☑") }
                 val text = when (preview) {
-                    1 -> ""
+                    1,5 -> ""
                     2 -> checks.joinToString("\n")
                     3 -> "${checks.count { '☑' in it }} / ${checks.size} выполнено"
                     4 -> s.optString("excerpt")
@@ -365,6 +366,33 @@ class Home : Desk() {
                     else -> open(item.id)
                 }
             }
+        }
+    }
+    private fun livePreview(box: LinearLayout, card: Card, style: org.json.JSONObject, fg: Int) {
+        val spot = column()
+        box.addView(spot)
+        work({
+            val note = requireNotNull(store.read(card.id))
+            val marks = note.marks.marks()
+            val element = marks.firstOrNull { it.optString("id")==style.optString("source") && it.optString("k")==style.optString("kind") }
+            if (element==null) "" to Documents.preview(note)
+            else if (element.optString("k")=="photo") element.optString("file") to element.optString("name")
+            else {
+                val content = if (element.optBoolean("open")) {
+                    val end = marks.firstOrNull { it.optString("k")=="end" && it.optString("id")==element.optString("id") }
+                    val start = element.getInt("b")
+                    note.body.substring(start,(end?.optInt("a") ?: start).coerceAtLeast(start))
+                } else element.optString("body")
+                "" to (element.optString("name")+"\n"+content.take(350).replace(OBJECT,""))
+            }
+        }) { (key,value) ->
+            if (spot.parent!==box) return@work
+            if (key.isNotEmpty()) {
+                val photo = ImageView(this).apply { adjustViewBounds=true; maxHeight=dp(240); scaleType=ImageView.ScaleType.FIT_CENTER }
+                spot.addView(photo,-1,-2)
+                Photos.load(this,key,420) { photo.setImageBitmap(it) }
+            }
+            spot.addView(label(value,15,fg).apply { maxLines=style.optInt("lines",9); ellipsize=TextUtils.TruncateAt.END })
         }
     }
     private fun highlight(text: String): CharSequence {

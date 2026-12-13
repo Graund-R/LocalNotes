@@ -20,16 +20,25 @@ internal class Tag(val info: JSONObject) : ReplacementSpan() {
         "end" -> "└"
         else -> (if (info.optBoolean("open")) "▾  " else "▸  ") + name
     }
-    private fun height(p: Paint) = image?.let { width * it.height / it.width } ?: 0
+    private fun crop(image: Bitmap): Rect {
+        val aspect = info.optDouble("aspect",0.0)
+        if (aspect <= 0) return Rect(0,0,image.width,image.height)
+        val width = minOf(image.width,(image.height*aspect).toInt()).coerceAtLeast(1)
+        val height = minOf(image.height,(image.width/aspect).toInt()).coerceAtLeast(1)
+        val left = (image.width-width)*info.optInt("anchor",50)/100
+        val top = (image.height-height)*info.optInt("anchor",50)/100
+        return Rect(left,top,left+width,top+height)
+    }
+    private fun height() = image?.let { val source = crop(it); width * source.height() / source.width() } ?: 0
     override fun getSize(p: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
-        val h = height(p)
+        val h = height()
         if (fm != null && h > 0) { fm.ascent -= h; fm.top = fm.ascent }
         return maxOf(width,p.measureText(title()).toInt()+3)
     }
     override fun draw(c: Canvas,text: CharSequence,start: Int,end: Int,x: Float,top: Int,y: Int,bottom: Int,p: Paint) {
-        val h = height(p)
+        val h = height()
         val base = y + p.ascent()
-        image?.let { c.drawBitmap(it,null,RectF(x,base-h,x+width,base),p) }
+        image?.let { c.drawBitmap(it,crop(it),RectF(x,base-h,x+width,base),p) }
         val bold = p.isFakeBoldText
         p.isFakeBoldText = true
         c.drawText(title(),x,y.toFloat(),p)

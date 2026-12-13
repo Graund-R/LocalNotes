@@ -120,8 +120,12 @@ internal fun Notes.create(note: Note, parent: String, folder: Boolean = false, o
     }
     return {
         writableDatabase.atomic {
-            update("notes",ContentValues().apply { put("parent",parent) },"parent=?",arrayOf(note.id))
-            delete("notes","id=?",arrayOf(note.id))
+            val current = read(note.id)
+            if (current != null) {
+                update("notes",ContentValues().apply { put("parent",parent) },"parent=?",arrayOf(note.id))
+                if (current==note) delete("notes","id=?",arrayOf(note.id))
+                else update("notes",ContentValues().apply { put("state",TRASH) },"id=?",arrayOf(note.id))
+            }
         }
     }
 }
