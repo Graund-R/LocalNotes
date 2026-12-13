@@ -1,7 +1,5 @@
 package ru.graund.localnotes
 
-import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -18,14 +16,18 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import java.util.UUID
 
-class Editor : Activity() {
-    private val db by lazy { Notes.get(this) }
+import android.text.*
+import android.text.style.*
+import org.json.JSONObject
+
+class Editor : Desk() {
+    private val db get() = store
     private val prefs by lazy { getSharedPreferences("desk", MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
     private val autosave = Runnable { save() }
     private lateinit var noteId: String
     private lateinit var heading: EditText
-    private lateinit var body: EditText
+    private lateinit var body: Writing
     private lateinit var strip: LinearLayout
     private lateinit var status: TextView
     private lateinit var count: TextView
@@ -39,6 +41,7 @@ class Editor : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         noteId = state?.getString("id") ?: intent.getStringExtra("id") ?: UUID.randomUUID().toString()
+        replacing = state?.getString("replacing").orEmpty()
         val root = column().apply { setBackgroundColor(paper) }
         val bar = row().apply { setPadding(dp(6),0,dp(6),0) }
         bar.addView(action("‹ Назад","К заметкам") { closeEditor() })
@@ -46,7 +49,7 @@ class Editor : Activity() {
         bar.fill(status)
         val menu = action("⋮","Действия с заметкой") {}
         menu.textSize = 23f
-        menu.setOnClickListener { if (ready) actions(menu) }
+        menu.setOnClickListener { if (ready) actions() }
         bar.addView(menu)
         root.addView(bar)
         strip = column().apply { setPadding(dp(20),dp(10),dp(20),dp(12)) }
@@ -56,7 +59,7 @@ class Editor : Activity() {
             setPadding(0,0,0,0); setBackgroundColor(Color.TRANSPARENT); isSaveEnabled = false
         }
         strip.addView(heading); root.addView(strip)
-        body = EditText(this).apply {
+        body = Writing(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             setTextColor(ink); setHintTextColor(muted); textSize = 18f
             typeface = Typeface.create("sans-serif", Typeface.NORMAL)
@@ -69,11 +72,24 @@ class Editor : Activity() {
         root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
         count = label("",13,muted).apply { setPadding(dp(20),dp(6),dp(20),dp(8)) }
         root.addView(count)
-        setContentView(root)
+        val tools = row()
+        tools.addView(action("Блок") { if (ready) makeBlock() })
+        tools.addView(action("Фото") { if (ready) pickPhoto() })
+        tools.addView(action("☐","Чек-лист") { if (ready) checks() })
+        tools.addView(action("Аа","Формат текста") { if (ready) format() })
+        tools.addView(action("↶","Отменить ввод") { focused().onTextContextMenuItem(android.R.id.undo) })
+        tools.addView(action("↷","Повторить ввод") { focused().onTextContextMenuItem(android.R.id.redo) })
+        tools.addView(action("Найти") { if (ready) search() })
+        root.addView(HorizontalScrollView(this).apply { addView(tools); setBackgroundColor(surface) })
+        body.tapped = { offset -> tap(offset) }
+        content(root)
         heading.isEnabled = false; body.isEnabled = false
         heading.changed { edited() }; body.changed { edited() }
         Notes.io.execute {
-            val result = runCatching { db.read(noteId) }
+            val result = runCatching {
+                db.readableDatabase.rawQuery("SELECT state FROM notes WHERE id=?",arrayOf(noteId)).use { if (it.moveToFirst()) loadedState=it.getInt(0) }
+                db.read(noteId)
+            }
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
                 if (result.isFailure) {
@@ -84,7 +100,11 @@ class Editor : Activity() {
                 color = note?.color ?: 0
                 paintStrip()
                 heading.setText(note?.title.orEmpty())
-                body.setText(note?.body.orEmpty())
+                body.setText(Documents.decode(note?.body.orEmpty(),note?.marks.orEmpty()))
+                body.post {
+                    photos()
+                    if (state==null) intent.getStringExtra("find")?.takeIf { it.isNotBlank() }?.let { find(it,0) }
+                }
                 heading.isEnabled = true; body.isEnabled = true
                 ready = true
                 val field = if (state?.getBoolean("heading") == true) heading else body
@@ -100,6 +120,7 @@ class Editor : Activity() {
                     (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(field,InputMethodManager.SHOW_IMPLICIT)
                 }
                 pendingImport?.let { pendingImport = null; importText(it) }
+                pendingPhoto?.let { pendingPhoto=null; addPhoto(it) }
             }
         }
     }
@@ -116,10 +137,10 @@ class Editor : Activity() {
     private fun save() {
         if (!ready || revision == queued) return
         val version = revision
-        val snapshot = Note(noteId,heading.text.toString(),body.text.toString(),color)
+        val snapshot = Note(noteId,heading.text.toString(),body.text.toString(),color,Documents.encode(body.text))
         queued = version
         Notes.io.execute {
-            val result = runCatching { db.save(snapshot) }
+            val result = runCatching { db.save(snapshot,intent.getStringExtra("parent").orEmpty()) }
             runOnUiThread {
                 if (isDestroyed || queued != version) return@runOnUiThread
                 if (result.isFailure) {
@@ -148,76 +169,372 @@ class Editor : Activity() {
     override fun onDestroy() { handler.removeCallbacks(autosave); super.onDestroy() }
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out); out.putString("id",noteId)
+        out.putString("replacing",replacing)
         val field = if (heading.hasFocus()) heading else body
         out.putBoolean("heading",field === heading); out.putInt("start",field.selectionStart)
         out.putInt("end",field.selectionEnd); out.putInt("y",body.scrollY)
     }
 
-    private fun actions(anchor: View) {
-        val field = if (heading.hasFocus()) heading else body
-        PopupMenu(this,anchor).apply {
-            listOf("Цвет карточки","Отменить ввод","Повторить ввод","Вставить из TXT","Сохранить текст в TXT").forEachIndexed { index, text ->
-                menu.add(0,index, index,text)
-            }
-            setOnMenuItemClickListener {
-                when (it.itemId) {
-                    0 -> AlertDialog.Builder(this@Editor).setTitle("Цвет карточки")
-                        .setSingleChoiceItems(tintNames.toTypedArray(), color) { dialog, index ->
-                            color = index; paintStrip(); edited(); dialog.dismiss()
-                        }.show()
-                    1 -> field.onTextContextMenuItem(android.R.id.undo)
-                    2 -> field.onTextContextMenuItem(android.R.id.redo)
-                    3 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("text/*").addCategory(Intent.CATEGORY_OPENABLE),1)
-                    4 -> startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE)
-                        .putExtra(Intent.EXTRA_TITLE,heading.text.toString().ifBlank { "Заметка" } + ".txt"),2)
-                }
-                true
-            }
-        }.show()
+    private val text get() = body.text
+    private val start get() = minOf(body.selectionStart,body.selectionEnd).coerceAtLeast(0)
+    private val end get() = maxOf(body.selectionStart,body.selectionEnd).coerceAtLeast(0)
+    private fun focused() = if (heading.hasFocus()) heading else body
+    private fun message(value: String) = notice(value)
+    private fun actions() {
+        val actions = linkedMapOf<String,()->Unit>(
+            "Цвет карточки" to { choice("Цвет карточки",tintNames) { color=it; paintStrip(); edited() } },
+            "Свернуть всё" to { toggleAll(false) },
+            "Раскрыть всё" to { toggleAll(true) },
+            "Оглавление" to { outline() },
+            "Найти и заменить" to { search() },
+            "Изображение из буфера" to {
+                val clip = (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip
+                val uri = clip?.takeIf { it.itemCount>0 }?.getItemAt(0)?.uri
+                if (uri!=null && uri.scheme=="content") addPhoto(uri) else notice("В буфере нет доступного изображения")
+            },
+            "Вставить из TXT или Markdown" to { pick(1,"*/*") },
+            "Сохранить текст в TXT" to { export("txt") },
+            "Сохранить текст в Markdown" to { export("md") },
+            "Новая заметка из выделения" to { extract() },
+            "История версий" to { history() }
+        )
+        if (blockClip != null) actions["Вставить блок"] = { insert(clipCopy()) }
+        if (loadedState==NORMAL) actions["В архив"] = { sendTo(ARCHIVE) }
+        if (loadedState==ARCHIVE) actions["Вернуть из архива"] = { sendTo(NORMAL) }
+        actions["Удалить"] = { confirm("Переместить в корзину?","Заметку можно будет восстановить.","Удалить") { sendTo(TRASH) } }
+        choice("Заметка",actions.keys.toList()) { actions.values.elementAt(it)() }
     }
-
-    @Deprecated("Android result") override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode,resultCode,data)
-        val uri = data?.data ?: return
-        if (resultCode != RESULT_OK) return
-        if (requestCode == 1) {
-            if (ready) importText(uri) else pendingImport = uri
-        } else if (requestCode == 2) {
-            Notes.io.execute {
-                // Activity recreation can overlap the document picker. Load a saved snapshot in that case.
-                val result = runCatching {
-                    val text = db.read(noteId)?.body.orEmpty()
-                    requireNotNull(contentResolver.openOutputStream(uri,"wt")).bufferedWriter(Charsets.UTF_8).use { it.write(text) }
-                }
-                runOnUiThread { message(if (result.isSuccess) "Текст сохранён" else "Не удалось записать файл") }
-            }
+    private var loadedState = NORMAL
+    private fun sendTo(dest: Int) {
+        if (heading.length()==0 && body.length()==0 && revision==0L && intent.getStringExtra("id")==null) { closeEditor(); return }
+        save()
+        val label = when (dest) { TRASH -> "Перемещено в корзину"; ARCHIVE -> "Перемещено в архив"; else -> "Возвращено в заметки" }
+        mutate(label,{ changeState(listOf(noteId),dest) }) { closeEditor() }
+    }
+    private fun insert(value: CharSequence) {
+        val a = start
+        body.requestFocus()
+        text.replace(a,end,value)
+        body.setSelection((a+value.length).coerceAtMost(text.length))
+        photos()
+    }
+    private fun extract() {
+        if (start==end) { notice("Выделите фрагмент текста"); return }
+        val piece = SpannableStringBuilder(text,start,end)
+        prompt("Название новой заметки") { name ->
+            val note = Note(uid(),name,piece.toString(),color,Documents.encode(piece))
+            mutate("Создана заметка из выделения",{ create(note,intent.getStringExtra("parent").orEmpty()) })
         }
     }
-    private fun importText(uri: Uri) {
-        Notes.io.execute {
-            val result = runCatching {
-                requireNotNull(contentResolver.openInputStream(uri)).bufferedReader(Charsets.UTF_8).use { reader ->
-                    val limit = 8_000_000
-                    val text = StringBuilder()
-                    val buffer = CharArray(16384)
-                    while (true) {
-                        val n = reader.read(buffer)
-                        if (n < 0) break
-                        require(text.length + n <= limit) { "Файл превышает 8 млн символов" }
-                        text.append(buffer,0,n)
+    private fun history() {
+        save()
+        work({ db.versions(noteId) }) { versions ->
+            if (versions.isEmpty()) { notice("Предыдущих версий пока нет"); return@work }
+            choice("История",versions.map { java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.second)) }) { index ->
+                work({ db.version(noteId,versions[index].first) }) { old ->
+                    val oldText = Documents.plain(old)
+                    val summary = "${oldText.length} символов, сейчас ${text.length}\n\n"+oldText.take(4000)
+                    confirm(old.title.ifBlank { "Предыдущая версия" },summary,"Восстановить") {
+                        val before = Note(noteId,heading.text.toString(),text.toString(),color,Documents.encode(text))
+                        restoreNote(old)
+                        Changes.push("Версия восстановлена") {
+                            val active = Changes.active
+                            if (active is Editor && active.noteId==before.id) active.restoreNote(before)
+                            else Notes.io.execute { db.save(before,forceHistory=true); runOnUiThread { Changes.active?.reload() } }
+                        }
                     }
-                    text.toString()
                 }
-            }
-            runOnUiThread {
-                if (isDestroyed || isFinishing || leaving) return@runOnUiThread
-                result.onSuccess {
-                    val start = body.selectionStart.coerceAtLeast(0)
-                    val end = body.selectionEnd.coerceAtLeast(0)
-                    body.requestFocus(); body.text.replace(minOf(start,end),maxOf(start,end),it)
-                }.onFailure { message(if (it is IllegalArgumentException) "Файл превышает 8 млн символов" else "Не удалось прочитать файл") }
             }
         }
     }
-    private fun message(text: String) = Toast.makeText(this,text,Toast.LENGTH_LONG).show()
+    private fun restoreNote(note: Note) {
+        heading.setText(note.title); color=note.color; paintStrip()
+        body.setText(Documents.decode(note.body,note.marks)); photos(); edited(); save()
+    }
+    private fun format() {
+        val formats = listOf("Жирный","Курсив","Подчёркнутый","Зачёркнутый","Заголовок 1","Заголовок 2","Заголовок 3","Цвет текста","Выделение цветом","Размер","Ссылка","Слева","По центру","Справа","• Список","1. Список","Увеличить отступ","Уменьшить отступ","Очистить оформление")
+        choice("Форматирование",formats) { i ->
+            var a = start
+            var b = end
+            if (a==b || i in 11..17) {
+                while (a>0 && text[a-1]!='\n') a--
+                while (b<text.length && text[b]!='\n') b++
+            }
+            fun mark(span: Any) {
+                if (a==b) { notice("Сначала введите или выделите текст"); return }
+                val matching = text.getSpans(a,b,span.javaClass).filter { it !is StyleSpan || (span is StyleSpan && it.style==span.style) }
+                for (existing in matching) text.removeSpan(existing)
+                if (matching.isEmpty() || span !is StyleSpan && span !is UnderlineSpan && span !is StrikethroughSpan)
+                    text.setSpan(span,a,b,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                edited()
+            }
+            when (i) {
+                0,1 -> mark(StyleSpan(i+1))
+                2 -> mark(UnderlineSpan())
+                3 -> mark(StrikethroughSpan())
+                in 4..6 -> mark(RelativeSizeSpan(listOf(1.7f,1.45f,1.2f)[i-4]))
+                7 -> palette { mark(ForegroundColorSpan(it)) }
+                8 -> palette { mark(BackgroundColorSpan(it)) }
+                9 -> choice("Размер",listOf("75 %","100 %","125 %","150 %","200 %")) { mark(RelativeSizeSpan(listOf(.75f,1f,1.25f,1.5f,2f)[it])) }
+                10 -> prompt("Адрес","https://") { mark(URLSpan(it)) }
+                in 11..13 -> mark(AlignmentSpan.Standard(listOf(Layout.Alignment.ALIGN_NORMAL,Layout.Alignment.ALIGN_CENTER,Layout.Alignment.ALIGN_OPPOSITE)[i-11]))
+                in 14..17 -> {
+                    val starts = mutableListOf(a)
+                    for (pos in a until b) if (text[pos]=='\n') starts.add(pos+1)
+                    for (n in starts.indices.reversed()) {
+                        val pos = starts[n]
+                        if (i==17) {
+                            if (pos+2<=text.length && text.subSequence(pos,pos+2).toString()=="  ") text.delete(pos,pos+2)
+                        } else text.insert(pos,when (i) { 14 -> "• "; 15 -> "${n+1}. "; else -> "  " })
+                    }
+                }
+                else -> {
+                    text.getSpans(a,b,Any::class.java).filter { (it is CharacterStyle && it !is Tag) || it is AlignmentSpan }.forEach { text.removeSpan(it) }
+                    edited()
+                }
+            }
+        }
+    }
+    private fun outline() {
+        val lines = mutableListOf<Pair<Int,String>>()
+        for (span in text.getSpans(0,text.length,RelativeSizeSpan::class.java)) if (span.sizeChange>1f)
+            lines.add(text.getSpanStart(span) to text.subSequence(text.getSpanStart(span),text.getSpanEnd(span)).toString().take(100))
+        tags().filter { it.kind=="block" }.forEach { lines.add(text.getSpanStart(it) to it.name) }
+        lines.sortBy { it.first }
+        if (lines.isEmpty()) notice("Добавьте заголовок или блок")
+        else choice("Оглавление",lines.map { it.second }) { body.setSelection(lines[it].first) }
+    }
+    private var lastSearch = ""
+    private fun search() {
+        prompt("Найти",lastSearch) { term ->
+            if (term.isEmpty()) return@prompt
+            lastSearch=term
+            choice("Поиск",listOf("Следующее совпадение","Заменить совпадение","Заменить все")) { action ->
+                if (!find(term,end)) return@choice
+                if (action!=0) prompt("Заменить на") { replacement ->
+                    if (action==1) insert(replacement)
+                    else {
+                        val positions = Regex(Regex.escape(term),RegexOption.IGNORE_CASE).findAll(text.toString()).map { it.range }.toList()
+                        for (range in positions.asReversed()) text.replace(range.first,range.last+1,replacement)
+                    }
+                }
+            }
+        }
+    }
+    private fun find(term: String, from: Int): Boolean {
+        if (tags().any { it.kind=="block" && !it.info.optBoolean("open") }) toggleAll(true)
+        val full = text.toString()
+        var pos = full.indexOf(term,from,true)
+        if (pos<0) pos=full.indexOf(term,ignoreCase=true)
+        if (pos<0) { if (!heading.text.contains(term,true)) notice("Совпадений нет"); return false }
+        body.requestFocus(); body.setSelection(pos,pos+term.length); body.post { body.bringPointIntoView(pos) }
+        return true
+    }
+    private fun tags() = text.getSpans(0,text.length,Tag::class.java).sortedBy { text.getSpanStart(it) }
+    private fun marker(tag: Tag) = SpannableStringBuilder(OBJECT).apply { setSpan(tag,0,1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+    private fun makeBlock() {
+        val piece = SpannableStringBuilder(text,start,end)
+        prompt("Название блока",hintText="Блок") { title ->
+            val info = JSONObject().put("k","block").put("id",uid()).put("name",title.ifBlank { "Блок" })
+                .put("body",piece.toString()).put("marks",Documents.encode(piece))
+            val tag = Tag(info)
+            insert(marker(tag))
+            if (piece.isEmpty()) fold(tag,true)
+        }
+    }
+    private fun boundary(tag: Tag) = tags().firstOrNull { it.kind=="end" && it.info.optString("id")==tag.info.optString("id") }
+    private fun fold(tag: Tag,open: Boolean): Boolean {
+        val pos = text.getSpanStart(tag)
+        if (pos<0 || tag.info.optBoolean("open")==open) return false
+        val copy = JSONObject(tag.info.toString()).put("open",open)
+        val replacement = if (open) {
+            val payload = Documents.decode(copy.optString("body"),copy.optString("marks"))
+            copy.remove("body"); copy.remove("marks")
+            val tail = Tag(JSONObject().put("k","end").put("id",copy.getString("id")))
+            marker(Tag(copy)).append(payload).append(marker(tail))
+        } else {
+            val last = boundary(tag) ?: return false
+            val stop = text.getSpanStart(last)
+            if (stop<=pos) return false
+            val payload = SpannableStringBuilder(text,pos+1,stop)
+            copy.put("body",payload.toString()).put("marks",Documents.encode(payload))
+            marker(Tag(copy))
+        }
+        val limit = if (open) pos+1 else text.getSpanEnd(requireNotNull(boundary(tag)))
+        text.replace(pos,limit,replacement)
+        body.setSelection(pos+1)
+        return true
+    }
+    private fun toggleAll(open: Boolean) {
+        do {
+            val batch = tags().filter { it.kind=="block" && it.info.optBoolean("open")!=open }.asReversed()
+            var changed = false
+            for (tag in batch) if (fold(tag,open)) changed=true
+        } while (open && changed)
+        photos()
+    }
+    private fun tap(offset: Int): Boolean {
+        if (offset<0 || !ready) return false
+        val at = listOf(offset,offset-1).firstOrNull { it in text.indices && text[it] in "☐☑\uFFFC" }
+        if (at!=null && text[at]!='\uFFFC') {
+            text.replace(at,at+1,if (text[at]=='☐') "☑" else "☐")
+            return true
+        }
+        val tag = if (at==null) null else text.getSpans(at,at+1,Tag::class.java).firstOrNull()
+        if (tag==null) {
+            val link = text.getSpans(offset,offset,URLSpan::class.java).firstOrNull() ?: return false
+            val uri = Uri.parse(link.url)
+            if (uri.scheme in listOf("https","http")) confirm("Открыть ссылку?",link.url,"Открыть") {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW,uri)) }.onFailure { notice("Нет браузера") }
+            }
+            return true
+        }
+        when (tag.kind) {
+            "photo" -> photoMenu(tag)
+            "block" -> blockMenu(tag)
+            "end" -> tags().find { it.kind=="block" && it.info.optString("id")==tag.info.optString("id") }?.let { fold(it,false) }
+        }
+        return true
+    }
+    companion object { private var blockClip: String? = null }
+    private fun clipCopy() = marker(Tag(JSONObject(blockClip!!).put("id",uid())))
+    private fun blockMenu(tag: Tag) {
+        val open = tag.info.optBoolean("open")
+        val opts = listOf(if (open) "Свернуть" else "Раскрыть","Переименовать","В обычный текст","Копировать","Вырезать","В отдельную заметку","Удалить блок")
+        choice(tag.name,opts) { mode ->
+            if (mode==0) { fold(tag,!open); photos(); return@choice }
+            val a = text.getSpanStart(tag)
+            if (a<0) return@choice
+            if (mode==1) {
+                prompt("Название блока",tag.name) { value ->
+                    tag.info.put("name",value); text.replace(a,a+1,marker(Tag(tag.info))); edited()
+                }
+                return@choice
+            }
+            if (open && !fold(tag,false)) { notice("Не найден конец блока"); return@choice }
+            val closed = text.getSpans(a,a+1,Tag::class.java).first().info
+            val value = closed.optString("body")
+            val marks = closed.optString("marks")
+            when (mode) {
+                2 -> { text.replace(a,a+1,Documents.decode(value,marks)); photos() }
+                3,4 -> {
+                    blockClip=closed.toString()
+                    if (mode==4) text.delete(a,a+1)
+                    notice("Вставка блока доступна в меню заметки")
+                }
+                5 -> mutate("Создана заметка из блока",{ create(Note(uid(),closed.optString("name"),value,color,marks),intent.getStringExtra("parent").orEmpty()) })
+                6 -> confirm("Удалить блок?","Будет удалено и его содержимое.","Удалить") { text.delete(a,a+1) }
+            }
+        }
+    }
+    private fun checks() {
+        val items = Regex("(?m)^[ \\t]*[☐☑]").findAll(text.toString()).map { it.range.last }.toList()
+        val done = items.filter { text[it]=='☑' }
+        choice("Выполнено · ${done.size} из ${items.size}",listOf("Добавить пункт","Добавить подпункт","Сбросить отметки","Скрыть выполненные в блоках","Перенести строку вверх","Перенести строку вниз")) { mode ->
+            when (mode) {
+                0,1 -> insert((if (start>0 && text[start-1]!='\n') "\n" else "") + if (mode==0) "☐ " else "    ☐ ")
+                2 -> done.forEach { text.replace(it,it+1,"☐") }
+                3 -> done.asReversed().forEach { pos ->
+                    val stop = text.indexOf('\n',pos).let { if (it<0) text.length else it }
+                    val piece = SpannableStringBuilder(text,pos,stop)
+                    val block = JSONObject().put("k","block").put("name","Выполнено").put("id",uid())
+                        .put("body",piece.toString()).put("marks",Documents.encode(piece))
+                    text.replace(pos,stop,marker(Tag(block)))
+                }
+                else -> moveLine(mode==4)
+            }
+        }
+    }
+    private fun moveLine(up: Boolean) {
+        val value = text.toString()
+        val a = value.lastIndexOf('\n',start-1)+1
+        val b = value.indexOf('\n',start).let { if (it<0) value.length else it }
+        if ((up && a==0) || (!up && b==value.length)) return
+        val left = if (up) value.lastIndexOf('\n',a-2)+1 else a
+        val right = if (up) b else value.indexOf('\n',b+1).let { if (it<0) value.length else it }
+        val split = if (up) a-1 else b
+        val moved = SpannableStringBuilder(text,split+1,right).append("\n").append(SpannableStringBuilder(text,left,split))
+        text.replace(left,right,moved)
+        body.setSelection(if (up) left else left+right-split)
+    }
+    private var replacing = ""
+    private fun pick(code: Int,type: String) {
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType(type).addCategory(Intent.CATEGORY_OPENABLE),code)
+    }
+    private fun pickPhoto() { replacing=""; pick(3,"image/*") }
+    private fun photos() {
+        if (body.width<=0) return
+        for (tag in tags().filter { it.kind=="photo" }) {
+            val key = tag.info.getString("file")
+            val width = (body.width-body.paddingLeft-body.paddingRight)*tag.info.optInt("scale",80)/100
+            tag.width = width.coerceAtLeast(1)
+            Photos.load(this,key,800) { image ->
+                val pos = text.getSpanStart(tag)
+                if (pos>=0 && !isDestroyed && tag.info.optString("file")==key) {
+                    tag.image=image
+                    text.removeSpan(tag); text.setSpan(tag,pos,pos+1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    body.requestLayout(); body.invalidate()
+                }
+            }
+        }
+    }
+    private fun addPhoto(uri: Uri) {
+        val target = replacing
+        replacing=""
+        work({ copyPhoto(uri) }) { key ->
+            val old = tags().find { it.info.optString("id")==target && it.kind=="photo" }
+            if (old!=null) { old.info.put("file",key); photos(); edited() }
+            else insert(marker(Tag(JSONObject().put("k","photo").put("id",uid()).put("file",key).put("name","Фото"))))
+        }
+    }
+    private fun photoMenu(tag: Tag) {
+        val pos = text.getSpanStart(tag)
+        choice("Изображение",listOf("Открыть","Размер","Подпись","Выравнивание","Перенести выше","Перенести ниже","Заменить","Удалить")) { mode ->
+            when (mode) {
+                0 -> {
+                    val view = ImageView(this).apply { adjustViewBounds=true; setImageBitmap(tag.image) }
+                    val dialog = android.app.Dialog(this,android.R.style.Theme_Material_NoActionBar_Fullscreen)
+                    view.setOnClickListener { dialog.dismiss() }
+                    dialog.setContentView(view); dialog.show()
+                    Photos.load(this,tag.info.getString("file"),1800) { view.setImageBitmap(it) }
+                }
+                1 -> choice("Ширина",listOf("25 %","40 %","60 %","80 %","100 %")) { index ->
+                    tag.info.put("scale",listOf(25,40,60,80,100)[index]); photos(); edited()
+                }
+                2 -> prompt("Подпись",tag.name) { tag.info.put("name",it); photos(); edited() }
+                3 -> choice("Выравнивание абзаца",listOf("Слева","По центру","Справа")) { i ->
+                    text.getSpans(pos,pos+1,AlignmentSpan.Standard::class.java).forEach { text.removeSpan(it) }
+                    text.setSpan(AlignmentSpan.Standard(listOf(Layout.Alignment.ALIGN_NORMAL,Layout.Alignment.ALIGN_CENTER,Layout.Alignment.ALIGN_OPPOSITE)[i]),pos,pos+1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    edited()
+                }
+                4,5 -> {
+                    val value = text.toString()
+                    val dest = if (mode==4) value.lastIndexOf('\n',pos-1).coerceAtLeast(0)
+                        else value.indexOf('\n',pos+1).let { if (it<0) value.length else it+1 }
+                    text.delete(pos,pos+1); text.insert(if (dest>pos) dest-1 else dest,marker(tag)); photos()
+                }
+                6 -> { replacing=tag.info.getString("id"); pick(3,"image/*") }
+                7 -> confirm("Удалить изображение?","Оно исчезнет из заметки.","Удалить") { text.delete(pos,pos+1) }
+            }
+        }
+    }
+    private fun export(ext: String) {
+        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType(if (ext=="md") "text/markdown" else "text/plain")
+            .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,heading.text.toString().ifBlank { "Заметка" }+".$ext"),2)
+    }
+    private fun importText(uri: Uri) = work({ readTextFile(uri) }) { insert(it) }
+    @Deprecated("Android result") override fun onActivityResult(code: Int,result: Int,data: Intent?) {
+        super.onActivityResult(code,result,data)
+        val uri = data?.data ?: return
+        if (result != RESULT_OK) return
+        when (code) {
+            1 -> if (ready) importText(uri) else pendingImport=uri
+            2 -> work({
+                val value = db.read(noteId)?.let { Documents.plain(it) }.orEmpty()
+                requireNotNull(contentResolver.openOutputStream(uri,"wt")).bufferedWriter().use { it.write(value) }
+            }) { notice("Текст сохранён без оформления и изображений") }
+            3 -> if (ready) addPhoto(uri) else pendingPhoto=uri
+        }
+    }
+    private var pendingPhoto: Uri? = null
 }

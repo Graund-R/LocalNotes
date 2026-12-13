@@ -9,11 +9,7 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.widget.*
 
-internal val paper = Color.rgb(250,248,243)
-internal val ink = Color.rgb(35,47,39)
-internal val muted = Color.rgb(82,96,84)
-internal val pine = Color.rgb(48,85,66)
-internal val tints = listOf("#E7EDDE","#F3E2C7","#E4EBF3","#F1DFE3","#E6E0F0","#F1EEE5").map(Color::parseColor)
+internal val dayColors = listOf("#E7EDDE","#F3E2C7","#E4EBF3","#F1DFE3","#E6E0F0","#F1EEE5").map(Color::parseColor)
 internal val tintNames = listOf("Шалфей", "Песок", "Небо", "Роза", "Сирень", "Бумага")
 internal fun Context.dp(n: Int) = (resources.displayMetrics.density*n + 0.5f).toInt()
 internal fun Context.panel(color: Int, radius: Int) = GradientDrawable().apply {

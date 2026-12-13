@@ -6,10 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.util.concurrent.Executors
 
-internal data class Card(val id: String, val title: String, val preview: String, val color: Int, val changed: Long)
-internal data class Note(val id: String, val title: String, val body: String, val color: Int)
-
-internal class Notes(context: Context, dbName: String = "localnotes.db") : SQLiteOpenHelper(context, dbName, null, 1) {
+internal class Notes(context: Context, dbName: String = "localnotes.db") : SQLiteOpenHelper(context, dbName, null, 2) {
     companion object {
         const val CHUNK = 32768
         val io = Executors.newSingleThreadExecutor()
@@ -24,45 +21,60 @@ internal class Notes(context: Context, dbName: String = "localnotes.db") : SQLit
         db.execSQL("CREATE TABLE notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, preview TEXT NOT NULL, color INTEGER NOT NULL, changed INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX notes_by_time ON notes(changed DESC, id)")
         db.execSQL("CREATE TABLE chunks (note TEXT REFERENCES notes(id) ON DELETE CASCADE, pos INTEGER, text TEXT NOT NULL, PRIMARY KEY(note,pos))")
+        db.upgradeCatalog()
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        error("Нет миграции базы с версии $oldVersion на $newVersion")
+        if (oldVersion < 2) db.upgradeCatalog()
     }
 
-    fun save(note: Note) {
+    fun save(note: Note, parent: String = "", forceHistory: Boolean = false) {
         val db = writableDatabase
         db.beginTransaction()
         try {
             val values = ContentValues().apply {
                 put("id", note.id); put("title", note.title)
-                put("preview", note.body.take(180)); put("color", note.color)
+                put("preview", Documents.preview(note)); put("elements",Documents.elements(note)); put("color", note.color)
                 put("changed", System.currentTimeMillis())
             }
-            if (db.update("notes", values, "id=?", arrayOf(note.id)) == 0) db.insertOrThrow("notes", null, values)
-            db.delete("chunks", "note=?", arrayOf(note.id))
-            db.compileStatement("INSERT INTO chunks(note,pos,text) VALUES(?,?,?)").use { insert ->
-                insert.bindString(1, note.id)
-                var start = 0
-                var part = 0L
-                while (start < note.body.length) {
-                    var end = (start + CHUNK).coerceAtMost(note.body.length)
-                    if (end < note.body.length && Character.isHighSurrogate(note.body[end - 1])) end--
-                    insert.bindLong(2, part++)
-                    insert.bindString(3, note.body.substring(start, end))
-                    insert.executeInsert()
-                    start = end
+            val exists = android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM notes WHERE id=?",arrayOf(note.id)) > 0
+            if (exists) {
+                db.snapshot(note.id,forceHistory)
+                db.update("notes",values,"id=?",arrayOf(note.id))
+            } else {
+                values.put("created",System.currentTimeMillis())
+                values.put("rank",-System.currentTimeMillis())
+                values.put("parent",parent)
+                db.insertOrThrow("notes",null,values)
+            }
+            fun write(table: String,text: String) {
+                db.delete(table, "note=?", arrayOf(note.id))
+                db.compileStatement("INSERT INTO $table(note,pos,text) VALUES(?,?,?)").use { insert ->
+                    insert.bindString(1, note.id)
+                    var start = 0
+                    var part = 0L
+                    while (start < text.length) {
+                        var end = (start + CHUNK).coerceAtMost(text.length)
+                        if (end < text.length && Character.isHighSurrogate(text[end - 1])) end--
+                        insert.bindLong(2, part++)
+                        insert.bindString(3, text.substring(start, end))
+                        insert.executeInsert()
+                        start = end
+                    }
                 }
             }
+            write("chunks",note.body)
+            write("marks",note.marks)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
 
-    private fun parts(id: String) = readableDatabase.rawQuery("SELECT text FROM chunks WHERE note=? ORDER BY pos", arrayOf(id))
+    private fun parts(id: String, table: String = "chunks") = readableDatabase.rawQuery("SELECT text FROM $table WHERE note=? ORDER BY pos", arrayOf(id))
     fun read(id: String): Note? {
         return readableDatabase.rawQuery("SELECT title,color FROM notes WHERE id=?", arrayOf(id)).use { meta ->
             if (!meta.moveToFirst()) return null
             val body = buildString { parts(id).use { while (it.moveToNext()) append(it.getString(0)) } }
-            Note(id, meta.getString(0), body, meta.getInt(1))
+            val marks = buildString { parts(id,"marks").use { while (it.moveToNext()) append(it.getString(0)) } }
+            Note(id, meta.getString(0), body, meta.getInt(1),marks)
         }
     }
 
@@ -78,11 +90,14 @@ internal class Notes(context: Context, dbName: String = "localnotes.db") : SQLit
         return false
     }
 
-    fun cards(query: String = "", cancelled: () -> Boolean = { false }): List<Card> = buildList {
-        readableDatabase.rawQuery("SELECT id,title,preview,color,changed FROM notes ORDER BY changed DESC,id", null).use {
+    fun cards(query: String = "", includeAll: Boolean = false, cancelled: () -> Boolean = { false }): List<Card> = buildList {
+        readableDatabase.rawQuery("SELECT * FROM notes ORDER BY changed DESC,id", null).use {
             while (!cancelled() && it.moveToNext()) {
-                val card = Card(it.getString(0), it.getString(1), it.getString(2), it.getInt(3), it.getLong(4))
-                if (query.isEmpty() || card.title.contains(query, true) || card.preview.contains(query, true) || containsText(card.id, query)) add(card)
+                val card = Card(it.getString(0), it.getString(1), it.getString(2), it.getInt(3), it.getLong(4),
+                    it.getString(5),it.getInt(6)!=0,it.getInt(7),it.getInt(8)!=0,it.getLong(9),
+                    it.getString(10),it.getString(11),it.getLong(12),it.getInt(13),it.getString(14))
+                if (!includeAll && card.state != NORMAL) continue
+                if (query.isEmpty() || card.title.contains(query, true) || card.tags.contains(query,true) || card.preview.contains(query, true) || containsText(card.id, query) || (card.elements.contains("block") && Documents.plain(read(card.id)!!).contains(query,true))) add(card)
             }
         }
     }
