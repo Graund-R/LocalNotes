@@ -1,0 +1,143 @@
+package ru.graund.localnotes
+
+import android.app.Dialog
+import android.content.Context
+import android.content.ContentValues
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.provider.MediaStore
+import android.view.*
+import android.widget.*
+import org.json.JSONObject
+
+internal fun Context.sheet(title: String, build: LinearLayout.(Dialog) -> Unit) {
+    val dialog = Dialog(this)
+    dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+    val root = column().apply {
+        background = panel(paper,24)
+        setPadding(dp(12),dp(10),dp(12),dp(14))
+    }
+    val header = row()
+    header.fill(label(title,21).apply {
+        serif()
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        setPadding(dp(12),0,0,0)
+    })
+    header.addView(action("×","Закрыть") { dialog.dismiss() }.apply { textSize=23f })
+    root.addView(header)
+    val content = column()
+    content.build(dialog)
+    val scroll = object : ScrollView(this) {
+        override fun onMeasure(width: Int,height: Int) {
+            val limit = (resources.displayMetrics.heightPixels * .58f).toInt()
+            super.onMeasure(width,MeasureSpec.makeMeasureSpec(minOf(limit,MeasureSpec.getSize(height)),MeasureSpec.AT_MOST))
+        }
+    }
+    scroll.addView(content)
+    root.addView(scroll)
+    val container = FrameLayout(this).apply {
+        setPadding(dp(8),dp(8),dp(8),dp(10))
+        addView(root)
+    }
+    dialog.setContentView(container)
+    dialog.setCanceledOnTouchOutside(true)
+    dialog.window?.apply {
+        setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        setGravity(Gravity.BOTTOM)
+        setDimAmount(.32f)
+        setLayout(minOf(resources.displayMetrics.widthPixels,dp(520)),ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+    dialog.show()
+}
+
+internal fun LinearLayout.option(title: String, dialog: Dialog, run: () -> Unit) {
+    val destructive = title.startsWith("Удалить")
+    addView(context.action(title) {
+        dialog.dismiss()
+        run()
+    }.apply {
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        setTextColor(if (destructive) Color.parseColor(if (context.dark) "#FFAB9B" else "#A2392D") else context.ink)
+        textSize = 16f
+        isAllCaps = false
+        setPadding(context.dp(14),context.dp(8),context.dp(14),context.dp(8))
+    },-1,-2)
+}
+
+internal fun Context.commands(title: String, actions: Map<String,()->Unit>, priority: List<String>) {
+    val first = priority.filter { it in actions }
+    val other = actions.keys.filter { it !in first }
+    sheet(title) { dialog ->
+        for (key in first) option(key,dialog,actions.getValue(key))
+        if (other.size<=2) for (key in other) option(key,dialog,actions.getValue(key))
+        else option("Ещё действия  ›",dialog) {
+            choice("Ещё действия",other) { actions.getValue(other[it])() }
+        }
+    }
+}
+
+internal fun Desk.imagePicker(code: Int) {
+    val files = Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
+    val picker = if (Build.VERSION.SDK_INT>=33) Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*") else files
+    try {
+        startActivityForResult(picker,code)
+    } catch (_: android.content.ActivityNotFoundException) {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*"),code)
+        } catch (_: android.content.ActivityNotFoundException) {
+            notice("На устройстве нет приложения для выбора фото")
+        }
+    }
+}
+
+internal fun Context.backgroundMenu(onStyle: (ContentValues)->Unit, photo: ()->Unit, more: (() -> Unit)? = null) {
+    sheet("Фон карточки") { dialog ->
+        val colors = context.row()
+        for ((i,color) in context.tints.withIndex()) {
+            val swatch = View(context).apply {
+                contentDescription = tintNames[i]
+                background = context.panel(color,22).apply { setStroke(context.dp(1),0x447F897F) }
+                setOnClickListener {
+                    dialog.dismiss()
+                    onStyle(ContentValues().apply { put("color",i) })
+                }
+            }
+            colors.addView(swatch,LinearLayout.LayoutParams(0,context.dp(42),1f).apply {
+                setMargins(context.dp(4),0,context.dp(4),0)
+            })
+        }
+        addView(colors,LinearLayout.LayoutParams(-1,-2).apply { setMargins(0,context.dp(8),0,context.dp(10)) })
+        option("Фото из галереи",dialog,photo)
+        option("Свой цвет",dialog) { palette { color -> onStyle(ContentValues().apply { put("bg",color) }) } }
+        option("Градиент",dialog) {
+            palette { start -> palette { end -> onStyle(ContentValues().apply { put("bg",start); put("end",end) }) } }
+        }
+        if (more!=null) option("Настроить карточку  ›",dialog,more)
+        option("Сбросить фон",dialog) { onStyle(ContentValues().apply { put("color",0) }) }
+    }
+}
+
+internal fun photoStyle(key: String) = ContentValues().apply { put("photo",key) }
+internal fun Card.backgroundValues(input: ContentValues): ContentValues {
+    val result = ContentValues()
+    val config = style.json()
+    for (key in listOf("bg","fg","end","photo","dim","zoom","x","y")) config.remove(key)
+    if (input.containsKey("color")) result.put("color",input.getAsInteger("color"))
+    if (input.containsKey("bg")) config.put("bg",input.getAsInteger("bg"))
+    if (input.containsKey("end")) config.put("end",input.getAsInteger("end"))
+    if (input.containsKey("photo")) config.put("photo",input.getAsString("photo")).put("dim",130).put("fg",Color.WHITE)
+    result.put("style",config.toString())
+    return result
+}
+
+internal fun photoLayers(base: GradientDrawable, image: android.graphics.Bitmap, style: JSONObject): android.graphics.drawable.LayerDrawable {
+    val photo=Cover(image,style.optInt("zoom",100),style.optInt("x",50),style.optInt("y",50))
+    val dim=style.optInt("dim",120)
+    val tone=if (dim<0) 255 else 0
+    val veil=ColorDrawable(Color.argb(kotlin.math.abs(dim),tone,tone,tone))
+    return android.graphics.drawable.LayerDrawable(arrayOf(base,photo,veil))
+}

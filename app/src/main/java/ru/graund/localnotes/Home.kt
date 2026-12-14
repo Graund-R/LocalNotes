@@ -37,7 +37,9 @@ class Home : Desk() {
     private var shade = -1
     private var sort = 0
     private var density = 2
+    private var dragging = false
     private var changedOrder = false
+    private var needsRefresh = false
     private var photoTargets = listOf<String>()
     private val names = listOf("Заметки","Архив","Корзина","","Шаблоны")
     private val current get() = all.firstOrNull { it.id == folder }
@@ -78,7 +80,12 @@ class Home : Desk() {
         stack.addView(search,LinearLayout.LayoutParams(-1,-2).apply { setMargins(dp(6),dp(8),0,dp(6)) })
         layout = StaggeredGridLayoutManager(density,RecyclerView.VERTICAL)
         list = RecyclerView(this).apply {
-            layoutManager = layout; adapter = tiles; itemAnimator = null
+            layoutManager = layout
+            adapter = tiles
+            itemAnimator = DefaultItemAnimator().apply {
+                supportsChangeAnimations = false
+                moveDuration = 165
+            }
             setPadding(0,0,0,dp(112)); clipToPadding = false
             isVerticalScrollBarEnabled = true
         }
@@ -171,7 +178,7 @@ class Home : Desk() {
             }
         }
         actions["Сортировка"] = {
-            choice("Сортировка",listOf("По изменению","По названию","По созданию","Вручную · тяните за ⠿")) {
+            choice("Сортировка",listOf("По изменению","По названию","По созданию","Вручную · зажмите и тяните")) {
                 val previous = sort
                 sort = it
                 settings.edit().putInt("sort",sort).apply()
@@ -217,6 +224,10 @@ class Home : Desk() {
             val hits = if (term.isEmpty()) null else store.cards(term,true) { token != generation }.map { it.id }.toSet()
             records to hits
         }) { (records,hits) ->
+            if (dragging) {
+                needsRefresh=true
+                return@work
+            }
             if (token == generation) {
                 all = records
                 if (!availableParent(folder,all.associateBy { it.id })) folder = ""
@@ -263,7 +274,29 @@ class Home : Desk() {
         header(); tiles.notifyDataSetChanged()
     }
     private val drag = object : ItemTouchHelper.SimpleCallback(15,0) {
-        override fun isLongPressDragEnabled() = false
+        override fun getDragDirs(rv: RecyclerView,h: RecyclerView.ViewHolder): Int {
+            if (rows.getOrNull(h.bindingAdapterPosition) !is Card || selected.isNotEmpty() || page!=NORMAL) return 0
+            return ItemTouchHelper.UP or ItemTouchHelper.DOWN or ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT
+        }
+        override fun canDropOver(rv: RecyclerView,current: RecyclerView.ViewHolder,target: RecyclerView.ViewHolder): Boolean {
+            val first=rows.getOrNull(current.bindingAdapterPosition) as? Card ?: return false
+            val last=rows.getOrNull(target.bindingAdapterPosition) as? Card ?: return false
+            return first.folder==last.folder && first.pinned==last.pinned
+        }
+        override fun getMoveThreshold(viewHolder: RecyclerView.ViewHolder) = .28f
+        override fun onSelectedChanged(h: RecyclerView.ViewHolder?,actionState: Int) {
+            super.onSelectedChanged(h,actionState)
+            if (actionState==ItemTouchHelper.ACTION_STATE_DRAG && h!=null) {
+                dragging=true
+                changedOrder=false
+                h.itemView.animate().scaleX(1.035f).scaleY(1.035f).setDuration(105).start()
+            } else if (actionState==ItemTouchHelper.ACTION_STATE_IDLE && dragging) {
+                dragging=false
+                if (changedOrder) persistOrder()
+                else if (needsRefresh) reload()
+                needsRefresh=false
+            }
+        }
         override fun onSwiped(h: RecyclerView.ViewHolder,d: Int) {}
         override fun onMove(rv: RecyclerView,h: RecyclerView.ViewHolder,target: RecyclerView.ViewHolder): Boolean {
             val a = h.bindingAdapterPosition
@@ -276,11 +309,26 @@ class Home : Desk() {
         }
         override fun clearView(rv: RecyclerView,h: RecyclerView.ViewHolder) {
             super.clearView(rv,h)
-            if (!changedOrder) return
-            changedOrder = false
-            val ordered = rows.filterIsInstance<Card>()
-            val ranks = ordered.mapIndexed { i,c -> c.id to i.toLong() }.toMap()
-            mutate("Порядок изменён",{ patch(ranks.keys) { c -> ContentValues().apply { put("rank",ranks[c.id]) } } })
+            h.itemView.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
+        }
+    }
+    private fun persistOrder() {
+        val previous=sort
+        val visible=rows.filterIsInstance<Card>()
+        val ranks=visible.mapIndexed { index,card -> card.id to index.toLong() }.toMap()
+        sort=3
+        settings.edit().putInt("sort",3).apply()
+        mutate("Порядок изменён",{
+            val undo=patch(ranks.keys) { card -> ContentValues().apply { put("rank",ranks.getValue(card.id)) } }
+            val reverse: () -> Unit = {
+                undo()
+                settings.edit().putInt("sort",previous).apply()
+                runOnUiThread { (Changes.active as? Home)?.sort=previous }
+            }
+            reverse
+        }) {
+            all=all.map { card -> ranks[card.id]?.let { card.copy(rank=it) } ?: card }
+            if (needsRefresh) reload()
         }
     }
     private val helper by lazy { ItemTouchHelper(drag) }
@@ -296,15 +344,35 @@ class Home : Desk() {
             box.setOnClickListener(null); box.setOnLongClickListener(null)
             box.isClickable = false; box.isLongClickable = false
             val item = rows[pos]
-            (box.layoutParams as LayoutParams).isFullSpan = item !is Card
+            box.animate().cancel()
+            box.scaleX=1f
+            box.scaleY=1f
+            (box.layoutParams as LayoutParams).isFullSpan = item !is Card || item.folder
             if (item !is Card) {
                 box.setPadding(dp(5),dp(8),0,dp(6))
-                box.addView(label(item.toString(),15,muted))
+                val caption=if (item=="Папки") {
+                    if (settings.getBoolean("fold_$folder",false)) "▸  Папки" else "▾  Папки"
+                } else item.toString()
+                box.addView(label(caption,15,muted))
                 if (item=="Папки") box.setOnClickListener {
                     val key = "fold_$folder"
                     settings.edit().putBoolean(key,!settings.getBoolean(key,false)).apply(); display()
                 }
                 if (item=="Фильтры · сбросить") box.setOnClickListener { clearFilters(); display() }
+                return
+            }
+            box.setOnClickListener {
+                when {
+                    selected.isNotEmpty() -> select(item.id)
+                    page==TRASH -> { select(item.id); operations() }
+                    item.folder -> navigate(item.id)
+                    page==TEMPLATE -> duplicate(item,true)
+                    else -> open(item.id)
+                }
+            }
+            if (page!=NORMAL || selected.isNotEmpty()) box.setOnLongClickListener { select(item.id); true }
+            if (item.folder) {
+                bindFolder(box,item)
                 return
             }
             val pad = dp(if (density > 2) 10 else 16)
@@ -324,10 +392,7 @@ class Home : Desk() {
                 text = highlight(listOf(prefix,item.title.ifBlank { "Без названия" }).filter { it.isNotBlank() }.joinToString(" "))
                 serif(); maxLines = 3; ellipsize = TextUtils.TruncateAt.END
             })
-            if (sort==3) top.addView(action("⠿","Изменить порядок") {}.apply {
-                setTextColor(fg); setPadding(0,0,0,0); minWidth = dp(32)
-                setOnTouchListener { _,event -> if (event.actionMasked==MotionEvent.ACTION_DOWN) helper.startDrag(holder); false }
-            })
+            top.addView(cardMenu(item,fg))
             box.addView(top)
             if (!item.folder) {
                 val preview = s.optInt("preview",0)
@@ -356,17 +421,50 @@ class Home : Desk() {
             if (!s.optBoolean("hide")) box.addView(label(if (item.folder) "Внутри · ${all.count { it.parent == item.id && it.state==NORMAL }}" else DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.changed)),12,fg).apply {
                 alpha = 0.72f; setPadding(0,dp(14),0,0)
             })
-            box.setOnLongClickListener { select(item.id); true }
-            box.setOnClickListener {
-                when {
-                    selected.isNotEmpty() -> select(item.id)
-                    page==TRASH -> { select(item.id); operations() }
-                    item.folder -> navigate(item.id)
-                    page==TEMPLATE -> duplicate(item,true)
-                    else -> open(item.id)
-                }
-            }
         }
+    }
+    private fun cardMenu(item: Card,fg: Int): View {
+        val active = item.id in selected
+        return action(if (active) "✓" else "⋮","Действия · ${item.title}") {
+            if (selected.isNotEmpty()) select(item.id)
+            else operations(item)
+        }.apply {
+            textSize=20f
+            setTextColor(fg)
+            setPadding(0,0,0,0)
+            minHeight=dp(36)
+            minimumHeight=dp(36)
+            minWidth=dp(30)
+            minimumWidth=dp(30)
+        }
+    }
+    private fun bindFolder(box: LinearLayout,item: Card) {
+        val style=item.style.json()
+        box.setPadding(dp(14),dp(5),dp(8),dp(5))
+        box.background=panel(surface,13).apply {
+            if (item.id in selected) setStroke(dp(2),pine)
+        }
+        val line=row()
+        val icon=style.optString("icon")
+        val colors=if (dark) listOf("#91C69A","#E3BB79","#8CB8E4","#E39AAA","#BFA7E5","#C8C0AE")
+            else listOf("#538567","#C88D32","#497FAF","#BC6478","#8766AE","#8F8475")
+        val tint=style.optInt("bg",Color.parseColor(colors[item.color]))
+        if (icon.isBlank()) {
+            line.addView(ImageView(this).apply {
+                setImageResource(R.drawable.folder)
+                setColorFilter(tint)
+                contentDescription="Папка"
+            },dp(30),dp(30))
+        } else line.addView(label(icon,21).apply { maxLines=1 },dp(34),-2)
+        line.fill(label(item.title,17).apply {
+            maxLines=1
+            ellipsize=TextUtils.TruncateAt.END
+            setPadding(dp(14),0,dp(8),0)
+        })
+        val count=all.count { it.parent==item.id && it.state==NORMAL }
+        line.addView(label(count.toString(),14,muted).apply { setPadding(dp(8),0,dp(10),0) })
+        line.addView(cardMenu(item,ink))
+        box.addView(line,-1,dp(46))
     }
     private fun livePreview(box: LinearLayout, card: Card, style: org.json.JSONObject, fg: Int) {
         val spot = column()
@@ -409,9 +507,9 @@ class Home : Desk() {
     private fun applyAction(label: String, change: Notes.() -> (() -> Unit)) {
         mutate(label,change) { selected.clear(); reload() }
     }
-    private fun operations() {
-        val ids = selected.toList()
-        val cards = picked
+    private fun operations(direct: Card? = null) {
+        val cards = if (direct==null) picked else listOf(direct)
+        val ids = cards.map { it.id }
         if (cards.isEmpty()) return
         val one = cards.singleOrNull()
         val actions = linkedMapOf<String,()->Unit>()
@@ -442,7 +540,15 @@ class Home : Desk() {
                     applyAction("Перемещено") { move(ids,destination) }
                 }
             }
-            actions["Оформление"] = { customize(ids,cards.first()) }
+            if (cards.all { it.folder }) {
+                actions["Цвет папки"] = { palette { color -> style(ids) { put("bg",color) } } }
+                actions["Иконка"] = { prompt("Иконка",cards.first().style.json().optString("icon")) { value ->
+                    style(ids) { put("icon",value) }
+                } }
+            } else actions["Фон карточки"] = {
+                backgroundMenu({ values -> applyBackground(ids,values) },
+                    { photoTargets=ids; imagePicker(21) }, { customize(ids,cards.first()) })
+            }
             actions["Теги"] = {
                 prompt("Теги через запятую",one?.tags.orEmpty()) { tags ->
                     applyAction("Теги обновлены") { patch(ids) { ContentValues().apply { put("tags",tags.trim()) } } }
@@ -476,7 +582,13 @@ class Home : Desk() {
             }
         }
         actions["Выделить все"] = { selected.addAll(rows.filterIsInstance<Card>().map { it.id }); display() }
-        choice(one?.title?.ifBlank { "Без названия" } ?: "Выбрано · ${ids.size}",actions.keys.toList()) { actions.values.elementAt(it)() }
+        if (direct!=null) actions["Выделить"] = { select(direct.id) }
+        val common=when {
+            page==TRASH -> listOf("Восстановить","Удалить навсегда","Выделить")
+            one?.folder==true -> listOf("Переименовать","Цвет папки","Переместить","Выделить","Удалить")
+            else -> listOf("Фон карточки","Выделить","Переместить","В архив","Вернуть в заметки","Удалить")
+        }
+        commands(one?.title?.ifBlank { "Без названия" } ?: "Выбрано · ${ids.size}",actions,common)
     }
     private fun duplicate(card: Card, use: Boolean) {
         val id = uid()
@@ -505,19 +617,11 @@ class Home : Desk() {
     }
     private fun customize(ids: List<String>, card: Card) {
         val current = card.style.json()
-        choice("Оформление",listOf("Цвет","Свой цвет","Градиент","Фото на фоне","Свет и тень","Цвет текста","Иконка","Предпросмотр","Высота в строках","Дата и счётчик","Сбросить","Масштаб и положение фона")) { which ->
-            when (which) {
-                0 -> choice("Палитра",tintNames) { color ->
-                    applyAction("Цвет изменён") { patch(ids) { c ->
-                        ContentValues().apply {
-                            put("color",color)
-                            put("style",c.style.json().apply { listOf("bg","end","photo","fg").forEach { remove(it) } }.toString())
-                        }
-                    } }
-                }
-                1 -> palette { color -> style(ids) { put("bg",color); remove("end"); remove("photo") } }
-                2 -> palette { start -> palette { end -> style(ids) { put("bg",start); put("end",end); remove("photo") } } }
-                3 -> { photoTargets=ids; startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE),21) }
+        val options=linkedMapOf(4 to "Свет и тень",11 to "Масштаб и положение фона",5 to "Цвет текста",6 to "Иконка",
+            7 to "Предпросмотр",8 to "Высота в строках",9 to "Дата и счётчик",10 to "Сбросить оформление")
+        if (!current.has("photo")) { options.remove(4); options.remove(11) }
+        choice("Карточка",options.values.toList()) { which ->
+            when (options.keys.elementAt(which)) {
                 4 -> choice("Свет и тень",listOf("Светлее на 50 %","Светлее на 25 %","Без наложения","Темнее на 25 %","Темнее на 50 %","Темнее на 75 %")) { value ->
                     style(ids) { put("dim",(value-2)*64); put("fg",if (value<2) Color.BLACK else Color.WHITE) }
                 }
@@ -538,18 +642,17 @@ class Home : Desk() {
             }
         }
     }
+    private fun applyBackground(ids: List<String>,values: ContentValues) {
+        applyAction("Фон изменён") { patch(ids) { it.backgroundValues(values) } }
+    }
     private fun backgroundPhoto(box: LinearLayout,key: String,s: org.json.JSONObject,base: GradientDrawable,id: String) {
         val token = Any()
         box.tag = token
         Photos.load(this,key,500) { image ->
             if (box.tag !== token || image==null) return@load
-            val photo = Cover(image,s.optInt("zoom",100),s.optInt("x",50),s.optInt("y",50))
-            val dim = s.optInt("dim",120)
-            val tone = if (dim<0) 255 else 0
-            val veil = android.graphics.drawable.ColorDrawable(Color.argb(kotlin.math.abs(dim),tone,tone,tone))
-            val border = panel(Color.TRANSPARENT,18)
-            if (id in selected) border.setStroke(dp(3),pine)
-            box.background = android.graphics.drawable.LayerDrawable(arrayOf(base,photo,veil,border))
+            val layers=photoLayers(base,image,s)
+            if (id in selected) layers.addLayer(panel(Color.TRANSPARENT,18).apply { setStroke(dp(3),pine) })
+            box.background=layers
             box.outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(v: View,o: android.graphics.Outline) = o.setRoundRect(0,0,v.width,v.height,dp(18).toFloat())
             }
@@ -572,7 +675,7 @@ class Home : Desk() {
         when (code) {
             21 -> {
                 val ids = photoTargets
-                work({ copyPhoto(uri) }) { key -> style(ids) { put("photo",key); put("fg",Color.WHITE); put("dim",130) } }
+                work({ copyPhoto(uri) }) { key -> applyBackground(ids,photoStyle(key)) }
             }
             30,32 -> work({ Backup.export(this,store,uri,code==32) }) { notice("Файл сохранён") }
             31 -> confirm("Восстановить копию?","Текущая база и настройки будут заменены данными из файла.","Восстановить") {

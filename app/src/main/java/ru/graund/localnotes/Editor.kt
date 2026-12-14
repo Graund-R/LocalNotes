@@ -47,6 +47,7 @@ class Editor : Desk() {
         bar.addView(action("‹ Назад","К заметкам") { closeEditor() })
         status = label("Открытие…",13,muted).apply { gravity = Gravity.CENTER }
         bar.fill(status)
+        bar.addView(action("Фон","Фон карточки") { if (ready) chooseBackground() })
         val menu = action("⋮","Действия с заметкой") {}
         menu.textSize = 23f
         menu.setOnClickListener { if (ready) actions() }
@@ -73,7 +74,31 @@ class Editor : Desk() {
         count = label("",13,muted).apply { setPadding(dp(20),dp(6),dp(20),dp(8)) }
         root.addView(count)
         val tools = row()
-        tools.addView(action("Блок") { if (ready) makeBlock() })
+        val blockButton = action("Блок") {
+            if (ready) {
+                val open = currentBlock()
+                val adjacent = adjacentBlock()
+                when {
+                    open!=null -> fold(open,false)
+                    adjacent!=null -> { fold(adjacent,true); photos() }
+                    else -> makeBlock()
+                }
+            }
+        }
+        tools.addView(blockButton)
+        body.selectionMoved = {
+            if (ready) {
+                val caption = when {
+                    currentBlock()!=null -> "Свернуть"
+                    adjacentBlock()!=null -> "Раскрыть"
+                    else -> "Блок"
+                }
+                if (blockButton.text.toString()!=caption) {
+                    blockButton.text=caption
+                    blockButton.contentDescription=caption
+                }
+            }
+        }
         tools.addView(action("Фото") { if (ready) pickPhoto() })
         tools.addView(action("☐","Чек-лист") { if (ready) checks() })
         tools.addView(action("Аа","Формат текста") { if (ready) format() })
@@ -103,13 +128,18 @@ class Editor : Desk() {
                 }.show()
         })
         root.addView(HorizontalScrollView(this).apply { addView(tools); setBackgroundColor(surface) })
-        body.tapped = { offset -> tap(offset) }
+        body.tapped = ::tap
         content(root)
         heading.isEnabled = false; body.isEnabled = false
         heading.changed { edited() }; body.changed { edited() }
         Notes.io.execute {
             val result = runCatching {
-                db.readableDatabase.rawQuery("SELECT state FROM notes WHERE id=?",arrayOf(noteId)).use { if (it.moveToFirst()) loadedState=it.getInt(0) }
+                db.readableDatabase.rawQuery("SELECT state,style FROM notes WHERE id=?",arrayOf(noteId)).use {
+                    if (it.moveToFirst()) {
+                        loadedState=it.getInt(0)
+                        cardStyle=it.getString(1).json()
+                    }
+                }
                 db.read(noteId)
             }
             runOnUiThread {
@@ -142,6 +172,7 @@ class Editor : Desk() {
                     (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(field,InputMethodManager.SHOW_IMPLICIT)
                 }
                 pendingImport?.let { pendingImport = null; importText(it) }
+                pendingBackground?.let { pendingBackground=null; loadBackground(it) }
                 pendingPhoto?.let { pendingPhoto=null; addPhoto(it) }
             }
         }
@@ -155,7 +186,46 @@ class Editor : Desk() {
         handler.removeCallbacks(autosave); handler.postDelayed(autosave,350)
     }
     private fun updateCount() { count.text = "Символов · ${body.length()}" }
-    private fun paintStrip() { strip.setBackgroundColor(tints.getOrElse(color) { tints.first() }) }
+    private var cardStyle = JSONObject()
+    private fun paintStrip() {
+        val style=cardStyle
+        val bg=style.optInt("bg",tints.getOrElse(color) { tints.first() })
+        val tile=panel(bg,0)
+        if (style.has("end")) {
+            tile.orientation=android.graphics.drawable.GradientDrawable.Orientation.TL_BR
+            tile.colors=intArrayOf(bg,style.getInt("end"))
+        }
+        strip.background=tile
+        val fg=style.optInt("fg",if (style.has("bg")) contrast(bg) else ink)
+        heading.setTextColor(fg)
+        heading.setHintTextColor(fg and 0x00ffffff or 0x99000000.toInt())
+        val photo=style.optString("photo")
+        if (photo.isNotEmpty()) Photos.load(this,photo,500) { bitmap ->
+            if (bitmap!=null && strip.background===tile) {
+                strip.background=photoLayers(tile,bitmap,style)
+            }
+        }
+    }
+    private fun chooseBackground() {
+        backgroundMenu(::changeBackground, { imagePicker(4) })
+    }
+    private fun changeBackground(values: android.content.ContentValues) {
+        if (revision==0L && intent.getStringExtra("id")==null) edited()
+        save()
+        val previous=color
+        color=values.getAsInteger("color") ?: color
+        mutate("Фон изменён",{
+            val undo=patch(listOf(noteId)) { it.backgroundValues(values) }
+            val revert: () -> Unit = {
+                undo()
+                runOnUiThread {
+                    val editor=Changes.active as? Editor
+                    if (editor?.noteId==noteId) editor.color=previous
+                }
+            }
+            revert
+        })
+    }
     private fun save() {
         if (!ready || revision == queued) return
         val version = revision
@@ -204,21 +274,8 @@ class Editor : Desk() {
     private fun message(value: String) = notice(value)
     private fun actions() {
         val actions = linkedMapOf<String,()->Unit>(
-            "Цвет карточки" to { choice("Цвет карточки",tintNames) { next ->
-                val old = color
-                if (next != old) {
-                    color=next; paintStrip(); edited()
-                    Changes.push("Цвет изменён") {
-                        val active=Changes.active
-                        if (active is Editor && active.noteId==noteId) {
-                            active.color=old; active.paintStrip(); active.edited()
-                        } else Notes.io.execute {
-                            db.patch(listOf(noteId)) { android.content.ContentValues().apply { put("color",old) } }
-                            runOnUiThread { Changes.active?.reload() }
-                        }
-                    }
-                }
-            } },
+            "Фон карточки" to { chooseBackground() },
+            "Новый блок" to { makeBlock() },
             "Свернуть всё" to { toggleAll(false) },
             "Раскрыть всё" to { toggleAll(true) },
             "Оглавление" to { outline() },
@@ -239,21 +296,26 @@ class Editor : Desk() {
         if (loadedState==NORMAL) actions["В архив"] = { sendTo(ARCHIVE) }
         if (loadedState==ARCHIVE) actions["Вернуть из архива"] = { sendTo(NORMAL) }
         actions["Удалить"] = { confirm("Переместить в корзину?","Заметку можно будет восстановить.","Удалить") { sendTo(TRASH) } }
-        choice("Заметка",actions.keys.toList()) { actions.values.elementAt(it)() }
+        commands("Заметка",actions,listOf("Найти и заменить","Оглавление","История версий","В архив","Вернуть из архива","Удалить"))
     }
     private var loadedState = NORMAL
     override fun reload() {
         if (!ready || isFinishing) return
         work({
-            db.readableDatabase.rawQuery("SELECT state FROM notes WHERE id=?",arrayOf(noteId)).use {
-                if (it.moveToFirst()) it.getInt(0) else null
+            db.readableDatabase.rawQuery("SELECT state,style,color FROM notes WHERE id=?",arrayOf(noteId)).use {
+                if (it.moveToFirst()) Triple(it.getInt(0),it.getString(1),it.getInt(2)) else null
             }
         }) { current ->
-            if (current==null || current==TRASH || current==PURGE) {
+            if (current==null || current.first==TRASH || current.first==PURGE) {
                 ready=false
                 prefs.edit().remove("open").apply()
                 finish()
-            } else loadedState=current
+            } else {
+                loadedState=current.first
+                cardStyle=current.second.json()
+                color=current.third
+                paintStrip()
+            }
         }
     }
     private fun sendTo(dest: Int) {
@@ -399,48 +461,94 @@ class Editor : Desk() {
     }
     private fun tags() = text.getSpans(0,text.length,Tag::class.java).sortedBy { text.getSpanStart(it) }
     private fun marker(tag: Tag) = SpannableStringBuilder(OBJECT).apply { setSpan(tag,0,1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
-    private fun makeBlock() {
-        val piece = SpannableStringBuilder(text,start,end)
-        prompt("Название блока",hintText="Блок") { title ->
-            val info = JSONObject().put("k","block").put("id",uid()).put("name",title.ifBlank { "Блок" })
-                .put("body",piece.toString()).put("marks",Documents.encode(piece))
-            val tag = Tag(info)
-            insert(marker(tag))
-            if (piece.isEmpty()) fold(tag,true)
+    private fun adjacentBlock(): Tag? {
+        if (start!=end || start==0 || text.getOrNull(start-1)!='\uFFFC') return null
+        return text.getSpans(start-1,start,Tag::class.java).firstOrNull {
+            it.kind=="block" && !it.info.optBoolean("open")
         }
     }
-    private fun boundary(tag: Tag) = tags().firstOrNull { it.kind=="end" && it.info.optString("id")==tag.info.optString("id") }
-    private fun fold(tag: Tag,open: Boolean): Boolean {
-        val pos = text.getSpanStart(tag)
-        if (pos<0 || tag.info.optBoolean("open")==open) return false
-        val copy = JSONObject(tag.info.toString()).put("open",open)
-        val replacement = if (open) {
-            val payload = Documents.decode(copy.optString("body"),copy.optString("marks"))
-            copy.remove("body"); copy.remove("marks")
-            val tail = Tag(JSONObject().put("k","end").put("id",copy.getString("id")))
-            marker(Tag(copy)).append(payload).append(marker(tail))
-        } else {
-            val last = boundary(tag) ?: return false
-            val stop = text.getSpanStart(last)
-            if (stop<=pos) return false
-            val payload = SpannableStringBuilder(text,pos+1,stop)
-            copy.put("body",payload.toString()).put("marks",Documents.encode(payload))
-            marker(Tag(copy))
+    private fun currentBlock(): Tag? {
+        if (start!=end || start==0) return null
+        val blocks=text.getSpans(0,start,Tag::class.java)
+        return blocks.filter { it.kind=="block" && it.info.optBoolean("open") && text.getSpanStart(it)<start }
+            .sortedByDescending { text.getSpanStart(it) }
+            .firstOrNull { block -> boundary(block)?.let { text.getSpanStart(it)>=start } == true }
+    }
+    private fun focusAt(index: Int) {
+        body.requestFocus()
+        body.setSelection(index.coerceIn(0,text.length))
+        body.post {
+            body.bringPointIntoView(start)
+            getSystemService(InputMethodManager::class.java).showSoftInput(body,InputMethodManager.SHOW_IMPLICIT)
         }
-        val limit = if (open) pos+1 else text.getSpanEnd(requireNotNull(boundary(tag)))
+    }
+    private fun makeBlock() {
+        val a=start
+        val b=end
+        val piece=SpannableStringBuilder(text,a,b)
+        val info=JSONObject().put("k","block").put("id",uid()).put("name","Блок")
+            .put("body",piece.toString()).put("marks",Documents.encode(piece))
+        val tag=Tag(info)
+        if (a==b) {
+            text.insert(a,marker(tag))
+            fold(tag,true)
+        } else {
+            text.replace(a,b,marker(tag))
+            body.setSelection(a+1)
+        }
+    }
+    private fun boundary(tag: Tag): Tag? {
+        val pos=text.getSpanEnd(tag)
+        if (pos<0) return null
+        return text.getSpans(pos,text.length,Tag::class.java)
+            .filter { it.kind=="end" && it.info.optString("id")==tag.info.optString("id") && text.getSpanStart(it)>=pos }
+            .minByOrNull { text.getSpanStart(it) }
+    }
+    private fun fold(tag: Tag,open: Boolean,focus: Boolean=true): Boolean {
+        val pos=text.getSpanStart(tag)
+        if (pos<0 || tag.info.optBoolean("open")==open) return false
+        val copy=JSONObject(tag.info.toString()).put("open",open)
+        val replacement: SpannableStringBuilder
+        val limit: Int
+        if (open) {
+            val payload=Documents.decode(copy.optString("body"),copy.optString("marks"))
+            copy.remove("body")
+            copy.remove("marks")
+            copy.put("padded",true)
+            val tail=Tag(JSONObject().put("k","end").put("id",copy.getString("id")))
+            replacement=marker(Tag(copy)).append("\n").append(payload).append("\n").append(marker(tail))
+            limit=pos+1
+        } else {
+            val last=boundary(tag) ?: return false
+            var from=pos+1
+            var until=text.getSpanStart(last)
+            if (until<from) return false
+            if (copy.optBoolean("padded")) {
+                if (from<until && text[from]=='\n') from++
+                if (until>from && text[until-1]=='\n') until--
+            }
+            val payload=SpannableStringBuilder(text,from,until)
+            copy.remove("padded")
+            copy.put("body",payload.toString()).put("marks",Documents.encode(payload))
+            replacement=marker(Tag(copy))
+            limit=text.getSpanEnd(last)
+        }
+        // Android can retain the old ReplacementSpan on an exact-range replacement.
+        text.removeSpan(tag)
         text.replace(pos,limit,replacement)
-        body.setSelection(pos+1)
+        if (focus && open) focusAt(pos+2) else body.setSelection(pos+1)
+        body.selectionMoved?.invoke()
         return true
     }
     private fun toggleAll(open: Boolean) {
         do {
             val batch = tags().filter { it.kind=="block" && it.info.optBoolean("open")!=open }.asReversed()
             var changed = false
-            for (tag in batch) if (fold(tag,open)) changed=true
+            for (tag in batch) if (fold(tag,open,false)) changed=true
         } while (open && changed)
         photos()
     }
-    private fun tap(offset: Int): Boolean {
+    private fun tap(offset: Int,x: Float,y: Float): Boolean {
         if (offset<0 || !ready) return false
         val at = listOf(offset,offset-1).firstOrNull { it in text.indices && text[it] in "☐☑\uFFFC" }
         if (at!=null && text[at]!='\uFFFC') {
@@ -457,9 +565,17 @@ class Editor : Desk() {
             return true
         }
         when (tag.kind) {
-            "photo" -> photoMenu(tag)
-            "block" -> blockMenu(tag)
-            "end" -> tags().find { it.kind=="block" && it.info.optString("id")==tag.info.optString("id") }?.let { fold(it,false) }
+            "photo" -> if (tag.hitArea.contains(x,y)) photoMenu(tag)
+            "block" -> {
+                if (!tag.hitArea.contains(x,y)) return false
+                val more = x >= tag.hitArea.right-dp(28)
+                if (more) blockMenu(tag)
+                else {
+                    fold(tag,!tag.info.optBoolean("open"))
+                    photos()
+                }
+            }
+            "end" -> if (tag.hitArea.contains(x,y)) tags().find { it.kind=="block" && it.info.optString("id")==tag.info.optString("id") }?.let { fold(it,false) }
         }
         return true
     }
@@ -475,7 +591,10 @@ class Editor : Desk() {
             if (a<0) return@choice
             if (mode==1) {
                 prompt("Название блока",tag.name) { value ->
-                    tag.info.put("name",value); text.replace(a,a+1,marker(Tag(tag.info))); edited()
+                    tag.info.put("name",value.ifBlank { "Блок" })
+                    text.removeSpan(tag)
+                    text.setSpan(tag,a,a+1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    edited()
                 }
                 return@choice
             }
@@ -484,7 +603,7 @@ class Editor : Desk() {
             val value = closed.optString("body")
             val marks = closed.optString("marks")
             when (mode) {
-                2 -> { text.replace(a,a+1,Documents.decode(value,marks)); photos() }
+                2 -> { text.removeSpan(text.getSpans(a,a+1,Tag::class.java).first()); text.replace(a,a+1,Documents.decode(value,marks)); photos() }
                 3,4 -> {
                     blockClip=closed.toString()
                     if (mode==4) text.delete(a,a+1)
@@ -529,9 +648,9 @@ class Editor : Desk() {
     private fun pick(code: Int,type: String) {
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType(type).addCategory(Intent.CATEGORY_OPENABLE),code)
     }
-    private fun pickPhoto() { replacing=""; pick(3,"image/*") }
+    private fun pickPhoto() { replacing=""; imagePicker(3) }
     private fun photos() {
-        if (body.width<=0) return
+        if (body.width<=0) { body.post { if (!isDestroyed && body.width>0) photos() }; return }
         for (tag in tags().filter { it.kind=="photo" }) {
             val key = tag.info.getString("file")
             val width = (body.width-body.paddingLeft-body.paddingRight)*tag.info.optInt("scale",80)/100
@@ -581,7 +700,7 @@ class Editor : Desk() {
                         else value.indexOf('\n',pos+1).let { if (it<0) value.length else it+1 }
                     text.delete(pos,pos+1); text.insert(if (dest>pos) dest-1 else dest,marker(tag)); photos()
                 }
-                6 -> { replacing=tag.info.getString("id"); pick(3,"image/*") }
+                6 -> { replacing=tag.info.getString("id"); imagePicker(3) }
                 8 -> choice("Пропорции",listOf("Оригинал","Квадрат","4 ∶ 3","16 ∶ 9","3 ∶ 4")) { index ->
                     choice("Область кадра",listOf("Начало","Центр","Конец")) { anchor ->
                         tag.info.put("aspect",listOf(0.0,1.0,4.0/3,16.0/9,0.75)[index])
@@ -610,7 +729,10 @@ class Editor : Desk() {
                 requireNotNull(contentResolver.openOutputStream(uri,"wt")).bufferedWriter().use { it.write(value) }
             }) { notice("Текст сохранён без оформления и изображений") }
             3 -> if (ready) addPhoto(uri) else pendingPhoto=uri
+            4 -> if (ready) loadBackground(uri) else pendingBackground=uri
         }
     }
+    private fun loadBackground(uri: Uri) = work({ copyPhoto(uri) }) { changeBackground(photoStyle(it)) }
+    private var pendingBackground: Uri? = null
     private var pendingPhoto: Uri? = null
 }

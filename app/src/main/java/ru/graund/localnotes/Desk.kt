@@ -29,7 +29,9 @@ private val nightColors = listOf("#2D4236","#503C29","#273C50","#50333E","#42375
 internal fun contrast(color: Int) = if (Color.luminance(color) > 0.19) Color.BLACK else Color.WHITE
 
 internal fun Context.choice(title: String, items: List<String>, pick: (Int) -> Unit) {
-    AlertDialog.Builder(this).setTitle(title).setItems(items.toTypedArray()) { _,i -> pick(i) }.show()
+    sheet(title) { dialog ->
+        items.forEachIndexed { index, item -> option(item,dialog) { pick(index) } }
+    }
 }
 internal fun Context.confirm(title: String, detail: String, accept: String, run: () -> Unit) {
     AlertDialog.Builder(this).setTitle(title).setMessage(detail).setNegativeButton("Отмена",null)

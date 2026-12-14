@@ -7,7 +7,12 @@ import android.widget.OverScroller
 import kotlin.math.abs
 
 internal class Writing(context: Context) : EditText(context) {
-    var tapped: (Int) -> Boolean = { false }
+    var tapped: (Int,Float,Float) -> Boolean = { _,_,_ -> false }
+    var selectionMoved: (() -> Unit)? = null
+    override fun onSelectionChanged(selStart: Int,selEnd: Int) {
+        super.onSelectionChanged(selStart,selEnd)
+        selectionMoved?.invoke()
+    }
     companion object {
         private var internalCopy: Pair<String,String>? = null
     }
@@ -59,7 +64,8 @@ internal class Writing(context: Context) : EditText(context) {
         detector.onTouchEvent(event)
         if (!moved && event.actionMasked==MotionEvent.ACTION_UP && !hasSelection() &&
             event.eventTime-event.downTime < ViewConfiguration.getLongPressTimeout()) {
-            tapped(getOffsetForPosition(event.x,event.y))
+            tapped(getOffsetForPosition(event.x,event.y),
+                event.x + scrollX - totalPaddingLeft, event.y + scrollY - totalPaddingTop)
         }
         return handled
     }

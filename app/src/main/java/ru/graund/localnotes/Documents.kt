@@ -11,14 +11,15 @@ import java.io.File
 
 internal const val OBJECT = "\uFFFC"
 internal class Tag(val info: JSONObject) : ReplacementSpan() {
+    val hitArea = RectF()
     var image: Bitmap? = null
     var width = 0
     val kind get() = info.getString("k")
     val name get() = info.optString("name")
     private fun title() = when (kind) {
         "photo" -> "▧  $name"
-        "end" -> "└"
-        else -> (if (info.optBoolean("open")) "▾  " else "▸  ") + name
+        "end" -> "└  Конец блока"
+        else -> (if (info.optBoolean("open")) "▾  " else "▸  ") + name + "    ⋮"
     }
     private fun crop(image: Bitmap): Rect {
         val aspect = info.optDouble("aspect",0.0)
@@ -38,6 +39,7 @@ internal class Tag(val info: JSONObject) : ReplacementSpan() {
     override fun draw(c: Canvas,text: CharSequence,start: Int,end: Int,x: Float,top: Int,y: Int,bottom: Int,p: Paint) {
         val h = height()
         val base = y + p.ascent()
+        hitArea.set(x,base-h,x+getSize(p,text,start,end,null),y+p.descent())
         image?.let { c.drawBitmap(it,crop(it),RectF(x,base-h,x+width,base),p) }
         val bold = p.isFakeBoldText
         p.isFakeBoldText = true
@@ -74,7 +76,15 @@ internal object Documents {
     }
     fun decode(body: String, marks: String): SpannableStringBuilder {
         val out = SpannableStringBuilder(body)
-        for (obj in marks.marks()) {
+        val entries=marks.marks()
+        // 0.2.0 could leave the closed span over the entire expanded range.
+        val starts=entries.filter { it.optString("k")=="block" && it.optBoolean("open") }
+            .map { it.getInt("a") to it.optString("id") }.toSet()
+        for (obj in entries) {
+            val from=obj.getInt("a")
+            val to=obj.getInt("b")
+            if (obj.optString("k")=="block" && !obj.optBoolean("open") && to>from+1 &&
+                (from to obj.optString("id")) in starts) continue
             val span = when (obj.getString("k")) {
                 "face" -> StyleSpan(obj.getInt("v"))
                 "under" -> UnderlineSpan()
@@ -134,9 +144,10 @@ internal fun Context.photoFile(key: String): File {
 internal fun Context.bitmap(key: String, maxSide: Int): Bitmap? {
     if (key.isEmpty()) return null
     val path = photoFile(key).absolutePath
-    val opt = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    val opt = BitmapFactory.Options().apply { inJustDecodeBounds = true; inSampleSize = 1 }
     BitmapFactory.decodeFile(path,opt)
-    if (opt.outWidth <= 0) return null
+    if (opt.outWidth <= 0 || opt.outHeight <= 0) return null
+    opt.inSampleSize = 1
     while (maxOf(opt.outWidth,opt.outHeight)/opt.inSampleSize > maxSide*2) opt.inSampleSize *= 2
     opt.inJustDecodeBounds = false
     val raw = BitmapFactory.decodeFile(path,opt) ?: return null
