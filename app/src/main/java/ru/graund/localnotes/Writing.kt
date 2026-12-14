@@ -9,6 +9,48 @@ import kotlin.math.abs
 internal class Writing(context: Context) : EditText(context) {
     var tapped: (Int,Float,Float) -> Boolean = { _,_,_ -> false }
     var selectionMoved: (() -> Unit)? = null
+    // Handle Enter at the keyboard boundary so paste, undo and block expansion stay literal.
+    private val itemPrefix=Regex("""([ \t]*)([☐☑•]|[0-9]{1,9}\.)([ \t]+)""")
+    private fun continueList(): Boolean {
+        val cursor=selectionStart
+        if (cursor<=0 || cursor!=selectionEnd) return false
+        val line=text.lastIndexOf('\n',cursor-1)+1
+        val match=itemPrefix.matchAt(text,line) ?: return false
+        val after=match.range.last+1
+        if (cursor<after) return false
+        val (indent,marker,space)=match.destructured
+        val next=when (marker) {
+            "☐","☑" -> "☐"
+            "•" -> "•"
+            else -> (marker.dropLast(1).toInt()+1).toString()+"."
+        }
+        beginBatchEdit()
+        try {
+            android.view.inputmethod.BaseInputConnection.removeComposingSpans(text)
+            if (cursor==after && (cursor==length() || text[cursor]=='\n')) {
+                text.delete(line,cursor)
+                setSelection(line)
+            } else {
+                val prefix="\n"+indent+next+space
+                text.insert(cursor,prefix)
+                setSelection(cursor+prefix.length)
+            }
+        } finally { endBatchEdit() }
+        return true
+    }
+    override fun onKeyDown(keyCode: Int,event: KeyEvent): Boolean {
+        if (keyCode==KeyEvent.KEYCODE_ENTER && event.hasNoModifiers() && continueList()) return true
+        return super.onKeyDown(keyCode,event)
+    }
+    override fun onCreateInputConnection(outAttrs: android.view.inputmethod.EditorInfo): android.view.inputmethod.InputConnection? {
+        val base=super.onCreateInputConnection(outAttrs) ?: return null
+        return object: android.view.inputmethod.InputConnectionWrapper(base,false) {
+            override fun commitText(value: CharSequence?,newCursorPosition: Int): Boolean {
+                if (value?.toString()=="\n" && continueList()) return true
+                return super.commitText(value,newCursorPosition)
+            }
+        }
+    }
     override fun onSelectionChanged(selStart: Int,selEnd: Int) {
         super.onSelectionChanged(selStart,selEnd)
         selectionMoved?.invoke()

@@ -85,6 +85,71 @@ class InteractionTest {
             }
         }
     }
+    @Test fun enterContinuesAndEndsLists() {
+        ActivityScenario.launch<Editor>(Intent(context,Editor::class.java).putExtra("id",uid())).use { screen ->
+            idle()
+            screen.onActivity { editor ->
+                val field=editor.body()
+                val keyboard=field.onCreateInputConnection(android.view.inputmethod.EditorInfo())!!
+                for ((first,next) in listOf("☐ Чай" to "☐ ","    ☑ Хлеб" to "    ☐ ","• Раз" to "• ","  9. Девять" to "  10. ")) {
+                    field.setText(first)
+                    field.setSelection(field.length())
+                    keyboard.commitText("\n",1)
+                    assertEquals(first+"\n"+next,field.text.toString())
+                    assertEquals(field.length(),field.selectionStart)
+                    field.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_ENTER))
+                    field.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_ENTER))
+                    assertEquals(first+"\n",field.text.toString())
+                }
+                field.setText("• ОдинДва")
+                field.setSelection(6)
+                keyboard.commitText("\n",1)
+                assertEquals("• Один\n• Два",field.text.toString())
+                field.setText("Текст")
+                field.setSelection(5)
+                keyboard.commitText("\n",1)
+                assertEquals("Текст\n",field.text.toString())
+            }
+        }
+    }
+
+    @Test fun previewGradientAndKeepTitleIndependent() {
+        val id=uid()
+        db.save(Note(id,"Заголовок","Содержимое",0))
+        fun style()=db.cards().first { it.id==id }.style.json()
+        ActivityScenario.launch<Editor>(Intent(context,Editor::class.java).putExtra("id",id)).use { screen ->
+            idle()
+            fun background() {
+                screen.onActivity { it.click("Фон") }
+                pressSheet("Градиент")
+                pressSheet("Поменять цвета местами")
+            }
+            background()
+            pressSheet("Отмена")
+            idle()
+            assertFalse(style().has("end"))
+            background()
+            pressSheet("Применить")
+            waitUntil("Градиент") { style().has("end") }
+            val first=style().getInt("bg")
+            val last=style().getInt("end")
+            assertNotEquals(first,last)
+            screen.onActivity { it.click("Фон") }
+            pressSheet("Цвет заголовка")
+            pressSheet("Фон заголовка")
+            pressSheet("#DE4438")
+            waitUntil("Цвет полосы") { style().has("titleBg") }
+            assertEquals(first,style().getInt("bg"))
+            screen.recreate()
+            idle()
+            background()
+            pressSheet("Применить")
+            waitUntil("Поменять цвета") { style().optInt("bg")==last }
+            assertEquals(first,style().getInt("end"))
+            assertEquals(Color.parseColor("#DE4438"),style().getInt("titleBg"))
+        }
+    }
+
     @Test fun typeInColorAndMoveExistingNote() {
         val id=uid()
         val folder=uid()

@@ -94,7 +94,7 @@ internal fun Desk.imagePicker(code: Int) {
     }
 }
 
-internal fun Context.backgroundMenu(onStyle: (ContentValues)->Unit, photo: ()->Unit, more: (() -> Unit)? = null) {
+internal fun Context.backgroundMenu(style: JSONObject, base: Int, title: String, sample: String, onStyle: (ContentValues)->Unit, photo: ()->Unit, more: (() -> Unit)? = null) {
     sheet("Фон заметки") { dialog ->
         val colors = context.row()
         for ((i,color) in context.tints.withIndex()) {
@@ -112,14 +112,31 @@ internal fun Context.backgroundMenu(onStyle: (ContentValues)->Unit, photo: ()->U
         }
         addView(colors,LinearLayout.LayoutParams(-1,-2).apply { setMargins(0,context.dp(8),0,context.dp(10)) })
         option("Фото из галереи",dialog,photo)
+        option("Градиент",dialog) {
+            gradientEditor(style,base,title,sample) { start,end ->
+                onStyle(ContentValues().apply { put("bg",start); put("end",end) })
+            }
+        }
+        option("Цвет заголовка",dialog) {
+            sheet("Заголовок") { window ->
+                fun choose(key: String) {
+                    window.dismiss()
+                    inkMenu(if (style.has(key)) style.getInt(key) else null) { color ->
+                        onStyle(ContentValues().apply { if (color==null) putNull(key) else put(key,color) })
+                    }
+                }
+                option("Фон заголовка",window) { choose("titleBg") }
+                option("Текст заголовка",window) { choose("titleFg") }
+                option("Как у заметки",window) {
+                    onStyle(ContentValues().apply { putNull("titleBg"); putNull("titleFg") })
+                }
+            }
+        }
         swatches(extraPaper) { color ->
             dialog.dismiss()
             onStyle(ContentValues().apply { put("bg",color) })
         }
         option("Свой цвет",dialog) { palette { color -> onStyle(ContentValues().apply { put("bg",color) }) } }
-        option("Градиент",dialog) {
-            palette { start -> palette { end -> onStyle(ContentValues().apply { put("bg",start); put("end",end) }) } }
-        }
         if (more!=null) option("Настроить карточку  ›",dialog,more)
         option("Сбросить фон",dialog) { onStyle(ContentValues().apply { put("color",0) }) }
     }
@@ -129,6 +146,13 @@ internal fun photoStyle(key: String) = ContentValues().apply { put("photo",key) 
 internal fun Card.backgroundValues(input: ContentValues): ContentValues {
     val result = ContentValues()
     val config = style.json()
+    if (input.containsKey("titleBg") || input.containsKey("titleFg")) {
+        for (key in listOf("titleBg","titleFg")) if (input.containsKey(key)) {
+            if (input.get(key)==null) config.remove(key) else config.put(key,input.getAsInteger(key))
+        }
+        result.put("style",config.toString())
+        return result
+    }
     for (key in listOf("bg","fg","end","photo","dim","zoom","x","y")) config.remove(key)
     if (input.containsKey("color")) result.put("color",input.getAsInteger("color"))
     if (input.containsKey("bg")) config.put("bg",input.getAsInteger("bg"))

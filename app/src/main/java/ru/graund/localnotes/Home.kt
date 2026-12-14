@@ -405,7 +405,11 @@ class Home : Desk() {
             if (key.isNotEmpty()) backgroundPhoto(box,key,s,tile,item.id)
             val top = row()
             val prefix = s.optString("icon",if (item.folder) "▰" else "")
-            top.fill(label("",if (density>2) 17 else 21,fg).apply {
+            top.fill(label("",if (density>2) 17 else 21,s.titleInk(fg)).apply {
+                if (s.has("titleBg")) {
+                    background=panel(s.getInt("titleBg"),9)
+                    setPadding(dp(6),dp(4),dp(6),dp(4))
+                }
                 text = highlight(listOf(prefix,item.title.ifBlank { "Без названия" }).filter { it.isNotBlank() }.joinToString(" "))
                 serif(); maxLines = 3; ellipsize = TextUtils.TruncateAt.END
             })
@@ -562,7 +566,8 @@ class Home : Desk() {
                     style(ids) { put("icon",value) }
                 } }
             } else actions["Фон карточки"] = {
-                backgroundMenu({ values -> applyBackground(ids,values) },
+                val example=cards.first()
+                backgroundMenu(example.style.json(),tints[example.color],example.title,example.preview.take(240),{ values -> applyBackground(ids,values) },
                     { photoTargets=ids; imagePicker(21) }, { customize(ids,cards.first()) })
             }
             actions["Теги"] = {

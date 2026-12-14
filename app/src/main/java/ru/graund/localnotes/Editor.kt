@@ -242,8 +242,10 @@ class Editor : Desk() {
         body.setHintTextColor(fg and 0x00ffffff or 0x99000000.toInt())
         body.highlightColor=fg and 0x00ffffff or 0x55000000
         updateInkButton()
-        heading.setTextColor(fg)
-        heading.setHintTextColor(fg and 0x00ffffff or 0x99000000.toInt())
+        strip.setBackgroundColor(style.optInt("titleBg",Color.TRANSPARENT))
+        val titleColor=style.titleInk(fg)
+        heading.setTextColor(titleColor)
+        heading.setHintTextColor(titleColor and 0x00ffffff or 0x99000000.toInt())
         val photo=style.optString("photo")
         if (photo.isNotEmpty()) Photos.load(this,photo,1200) { bitmap ->
             if (bitmap!=null && document.background===tile) {
@@ -252,7 +254,7 @@ class Editor : Desk() {
         }
     }
     private fun chooseBackground() {
-        backgroundMenu(::changeBackground, { imagePicker(4) }, if (cardStyle.has("photo")) {
+        backgroundMenu(cardStyle,tints[color],heading.text.toString(),text.take(240).toString().replace(OBJECT,""),::changeBackground, { imagePicker(4) }, if (cardStyle.has("photo")) {
             { choice("Яркость фона",listOf("Светлее на 50 %","Светлее на 25 %","Без наложения","Темнее на 25 %","Темнее на 50 %","Темнее на 75 %")) { index ->
                 save()
                 mutate("Яркость изменена",{
