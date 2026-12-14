@@ -85,6 +85,43 @@ class InteractionTest {
             }
         }
     }
+    @Test fun typeInColorAndMoveExistingNote() {
+        val id=uid()
+        val folder=uid()
+        val name="Папка "+folder.take(5)
+        db.create(Note(folder,name,"",0),"",true)
+        db.save(Note(id,"Цвет","",0))
+        ActivityScenario.launch<Editor>(Intent(context,Editor::class.java).putExtra("id",id)).use { screen ->
+            idle()
+            screen.onActivity { it.click("Цвет текста") }
+            pressSheet("#DE4438")
+            fun type(value: String) {
+                idle()
+                screen.onActivity {
+                    val field=it.body()
+                    field.setSelection(field.length())
+                    field.onCreateInputConnection(android.view.inputmethod.EditorInfo())!!.commitText(value,1)
+                    val content=field.text
+                    val span=content.getSpans(0,content.length,android.text.style.ForegroundColorSpan::class.java).single()
+                    assertEquals(Color.parseColor("#DE4438"),span.foregroundColor)
+                    assertEquals(0,content.getSpanStart(span))
+                    assertEquals(content.length,content.getSpanEnd(span))
+                }
+            }
+            type("До")
+            screen.recreate()
+            type(" после")
+            screen.onActivity { it.click("Действия с заметкой") }
+            pressSheet("Папка")
+            pressSheet(name)
+            waitUntil("Перенос в папку") { db.cards(includeAll=true).any { it.id==id && it.parent==folder } }
+            screen.onActivity { it.click("Действия с заметкой") }
+            pressSheet("Папка")
+            pressSheet("Без папки · главный экран")
+            waitUntil("Возврат из папки") { db.cards(includeAll=true).any { it.id==id && it.parent=="" } }
+            assertEquals("До после",db.read(id)!!.body)
+        }
+    }
     @Test fun typeFoldTapAndEditAgain() {
         val id=uid()
         ActivityScenario.launch<Editor>(Intent(context,Editor::class.java).putExtra("id",id)).use { screen ->
@@ -150,12 +187,27 @@ class InteractionTest {
                     var loaded=false
                     screen.onActivity { editor ->
                         val field=editor.body()
-                        loaded=field.text.getSpans(0,field.length(),Tag::class.java).any { it.image!=null }
+                        loaded=field.text.getSpans(0,field.length(),Tag::class.java).any { it.image!=null && !it.imageBounds.isEmpty }
                     }
                     loaded
                 }
                 screen.onActivity { editor ->
-                    assertEquals("А"+OBJECT+"Б",editor.body().text.toString())
+                    val field=editor.body()
+                    assertEquals("А"+OBJECT+"Б",field.text.toString())
+                    val tag=field.text.getSpans(0,field.length(),Tag::class.java).single()
+                    field.selectPhoto(tag)
+                    val x=tag.imageBounds.right+field.totalPaddingLeft-field.scrollX
+                    val y=tag.imageBounds.bottom+field.totalPaddingTop-field.scrollY
+                    val now=SystemClock.uptimeMillis()
+                    fun touch(action: Int,dx: Float) {
+                        val e=MotionEvent.obtain(now,SystemClock.uptimeMillis(),action,x+dx,y,0)
+                        field.onTouchEvent(e)
+                        e.recycle()
+                    }
+                    touch(MotionEvent.ACTION_DOWN,0f)
+                    touch(MotionEvent.ACTION_MOVE,-field.width*.25f)
+                    touch(MotionEvent.ACTION_UP,-field.width*.25f)
+                    assertTrue(tag.info.getInt("scale") in 15..79)
                     editor.click("Фон")
                 }
                 pressSheet("Фото из галереи")
@@ -165,6 +217,15 @@ class InteractionTest {
                 assertNotNull(context.bitmap(key,200))
                 screen.recreate()
                 idle()
+                waitUntil("Фото за текстом") {
+                    var shown=false
+                    screen.onActivity {
+                        val field=it.body()
+                        shown=(field.parent as View).background is android.graphics.drawable.LayerDrawable
+                        assertTrue(field.text.getSpans(0,field.length(),Tag::class.java).single().info.getInt("scale") in 15..79)
+                    }
+                    shown
+                }
                 screen.onActivity { it.click("Фон") }
                 pressSheet("Небо")
                 waitUntil("Цвет не заменил фото") {

@@ -144,8 +144,25 @@ class Home : Desk() {
         }
     }
     @Deprecated("Android back") override fun onBackPressed() = goBack()
+    private fun addNotes(target: String) {
+        val map=all.associateBy { it.id }
+        val notes=all.filter { !it.folder && it.state==NORMAL && it.parent!=target && availableParent(it.parent,map) }
+        if (notes.isEmpty()) { notice("Нет других заметок для переноса"); return }
+        val chosen=linkedSetOf<String>()
+        val labels=notes.map { c ->
+            c.title.ifBlank { c.preview.take(60).ifBlank { "Без названия" } } +
+                (map[c.parent]?.let { "  ·  "+it.title } ?: "")
+        }.toTypedArray()
+        android.app.AlertDialog.Builder(this).setTitle("Добавить заметки")
+            .setMultiChoiceItems(labels,null) { _,i,on -> if (on) chosen.add(notes[i].id) else chosen.remove(notes[i].id) }
+            .setNegativeButton("Отмена",null)
+            .setPositiveButton("Переместить") { _,_ ->
+                if (chosen.isNotEmpty()) applyAction("Добавлено в папку") { move(chosen,target) }
+            }.show()
+    }
     private fun settingsMenu() {
         val actions = linkedMapOf<String,()->Unit>()
+        if (page==NORMAL && folder.isNotEmpty()) actions["Добавить заметки"] = { addNotes(folder) }
         if (page == NORMAL) actions["Создать папку"] = {
             prompt("Новая папка") { name ->
                 if (name.isNotBlank()) {
@@ -530,14 +547,13 @@ class Home : Desk() {
                 actions["В архив"] = { applyAction("Перемещено в архив") { changeState(ids,ARCHIVE) } }
                 actions["Сделать шаблоном"] = { applyAction("Перемещено в шаблоны") { changeState(ids,TEMPLATE) } }
             }
-            if (page==NORMAL) actions["Переместить"] = {
-                val blocked = descendants(all,ids)
-                val map = all.associateBy { it.id }
-                val places = all.filter { it.folder && it.id !in blocked && it.state==NORMAL && availableParent(it.parent,map) }
-                val paths = places.map { c -> generateSequence(c) { map[it.parent] }.map { it.title }.toList().reversed().joinToString(" / ") }
-                choice("Куда переместить",listOf("Главный экран")+paths) {
-                    val destination = places.getOrNull(it-1)?.id.orEmpty()
-                    applyAction("Перемещено") { move(ids,destination) }
+            if (page==NORMAL) {
+                if (one?.folder==true) actions["Добавить заметки"]={ addNotes(one.id) }
+                if (cards.any { it.parent.isNotEmpty() }) actions["Вынуть из папки"]={
+                    applyAction("На главном экране") { move(ids,"") }
+                }
+                actions["В папку"]={
+                    pickFolder(all,ids) { destination -> applyAction("Перемещено") { move(ids,destination) } }
                 }
             }
             if (cards.all { it.folder }) {
@@ -585,8 +601,8 @@ class Home : Desk() {
         if (direct!=null) actions["Выделить"] = { select(direct.id) }
         val common=when {
             page==TRASH -> listOf("Восстановить","Удалить навсегда","Выделить")
-            one?.folder==true -> listOf("Переименовать","Цвет папки","Переместить","Выделить","Удалить")
-            else -> listOf("Фон карточки","Выделить","Переместить","В архив","Вернуть в заметки","Удалить")
+            one?.folder==true -> listOf("Добавить заметки","Переименовать","Цвет папки","В папку","Вынуть из папки","Выделить","Удалить")
+            else -> listOf("В папку","Вынуть из папки","Фон карточки","Выделить","В архив","Вернуть в заметки","Удалить")
         }
         commands(one?.title?.ifBlank { "Без названия" } ?: "Выбрано · ${ids.size}",actions,common)
     }

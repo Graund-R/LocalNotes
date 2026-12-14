@@ -12,13 +12,14 @@ import java.io.File
 internal const val OBJECT = "\uFFFC"
 internal class Tag(val info: JSONObject) : ReplacementSpan() {
     val hitArea = RectF()
+    val imageBounds = RectF()
     var image: Bitmap? = null
     var width = 0
     val kind get() = info.getString("k")
     val name get() = info.optString("name")
     private fun title() = when (kind) {
         "photo" -> "▧  $name"
-        "end" -> "└  Конец блока"
+        "end" -> ""
         else -> (if (info.optBoolean("open")) "▾  " else "▸  ") + name + "    ⋮"
     }
     private fun crop(image: Bitmap): Rect {
@@ -40,7 +41,10 @@ internal class Tag(val info: JSONObject) : ReplacementSpan() {
         val h = height()
         val base = y + p.ascent()
         hitArea.set(x,base-h,x+getSize(p,text,start,end,null),y+p.descent())
-        image?.let { c.drawBitmap(it,crop(it),RectF(x,base-h,x+width,base),p) }
+        image?.let {
+            imageBounds.set(x,base-h,x+width,base)
+            c.drawBitmap(it,crop(it),imageBounds,p)
+        }
         val bold = p.isFakeBoldText
         p.isFakeBoldText = true
         c.drawText(title(),x,y.toFloat(),p)

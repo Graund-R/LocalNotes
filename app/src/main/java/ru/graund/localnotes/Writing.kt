@@ -39,6 +39,99 @@ internal class Writing(context: Context) : EditText(context) {
         return super.onTextContextMenuItem(id)
     }
     private val inertia = OverScroller(context)
+    var photoChanged: () -> Unit = {}
+    var photoOptions: (Tag) -> Unit = {}
+    private var selectedPhoto: Tag? = null
+    private val pen = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private var cornerX = 0
+    private var cornerY = 0
+    private var original = 0
+    private var aspect = 1f
+    fun selectPhoto(tag: Tag) {
+        if (selectedPhoto===tag || tag.image==null) {
+            selectedPhoto=null
+            photoOptions(tag)
+        } else selectedPhoto=tag
+        invalidate()
+    }
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        super.onDraw(canvas)
+        val lines=layout ?: return
+        canvas.save()
+        canvas.translate(totalPaddingLeft.toFloat(),totalPaddingTop.toFloat())
+        pen.style=android.graphics.Paint.Style.STROKE
+        pen.strokeWidth=context.dp(2).toFloat()
+        pen.strokeCap=android.graphics.Paint.Cap.ROUND
+        pen.color=currentTextColor
+        pen.alpha=115
+        val open=mutableMapOf<String,Pair<Float,Float>>()
+        for (tag in text.getSpans(0,length(),Tag::class.java).sortedBy { text.getSpanStart(it) }) {
+            val id=tag.info.optString("id")
+            if (tag.kind=="block" && tag.info.optBoolean("open")) {
+                val line=lines.getLineForOffset(text.getSpanStart(tag))
+                open[id]=-context.dp((15-4*open.size).coerceAtLeast(3)).toFloat() to lines.getLineTop(line).toFloat()
+            } else if (tag.kind=="end") {
+                val (x,y)=open.remove(id) ?: continue
+                canvas.drawLine(x,y,x,lines.getLineTop(lines.getLineForOffset(text.getSpanStart(tag))).toFloat(),pen)
+            }
+        }
+        selectedPhoto?.let { tag ->
+            if (text.getSpanStart(tag)<0) selectedPhoto=null
+            else {
+                val r=tag.imageBounds
+                pen.color=0xff2684ea.toInt()
+                canvas.drawRect(r,pen)
+                pen.style=android.graphics.Paint.Style.FILL
+                for (x in listOf(r.left,r.right)) for (y in listOf(r.top,r.bottom)) {
+                    pen.color=android.graphics.Color.WHITE
+                    canvas.drawCircle(x,y,context.dp(8).toFloat(),pen)
+                    pen.color=0xff2684ea.toInt()
+                    canvas.drawCircle(x,y,context.dp(6).toFloat(),pen)
+                }
+            }
+        }
+        canvas.restore()
+    }
+    private fun resize(event: MotionEvent): Boolean {
+        val tag=selectedPhoto ?: return false
+        val pos=text.getSpanStart(tag)
+        if (pos<0) { selectedPhoto=null; cornerX=0; return false }
+        val r=tag.imageBounds
+        val x=event.x+scrollX-totalPaddingLeft
+        val y=event.y+scrollY-totalPaddingTop
+        if (event.actionMasked==MotionEvent.ACTION_DOWN) {
+            val radius=context.dp(20)
+            cornerX=if (x<r.centerX()) -1 else 1
+            cornerY=if (y<r.centerY()) -1 else 1
+            if (minOf(abs(x-r.left),abs(x-r.right))>radius || minOf(abs(y-r.top),abs(y-r.bottom))>radius) {
+                cornerX=0
+                if (!tag.hitArea.contains(x,y)) { selectedPhoto=null; invalidate() }
+                return false
+            }
+            parent.requestDisallowInterceptTouchEvent(true)
+            original=tag.info.optInt("scale",80)
+            aspect=r.height()/r.width().coerceAtLeast(1f)
+        }
+        if (cornerX==0) return false
+        val available=(width-paddingLeft-paddingRight).coerceAtLeast(1)
+        val delta=((event.x-startX)*cornerX+(event.y-startY)*cornerY*aspect)/(1+aspect*aspect)
+        val cancel=event.actionMasked==MotionEvent.ACTION_CANCEL
+        val scale=if (cancel) original else (original+delta*100/available+.5f).toInt().coerceIn(15,100)
+        if (scale!=tag.info.optInt("scale",80)) {
+            tag.info.put("scale",scale)
+            tag.width=available*scale/100
+            text.removeSpan(tag)
+            text.setSpan(tag,pos,pos+1,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            requestLayout()
+            invalidate()
+        }
+        if (cancel || event.actionMasked==MotionEvent.ACTION_UP) {
+            cornerX=0
+            parent.requestDisallowInterceptTouchEvent(false)
+            if (scale!=original) photoChanged()
+        }
+        return true
+    }
     private var startY = 0f
     private var startX = 0f
     private var moved = false
@@ -59,6 +152,7 @@ internal class Writing(context: Context) : EditText(context) {
             inertia.forceFinished(true)
             startY=event.y; startX=event.x; moved=false
         }
+        if (resize(event)) return true
         if (abs(startY-event.y)>touch.scaledTouchSlop || abs(startX-event.x)>touch.scaledTouchSlop) moved=true
         val handled = super.onTouchEvent(event)
         detector.onTouchEvent(event)

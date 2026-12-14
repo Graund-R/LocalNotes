@@ -95,7 +95,7 @@ internal fun Desk.imagePicker(code: Int) {
 }
 
 internal fun Context.backgroundMenu(onStyle: (ContentValues)->Unit, photo: ()->Unit, more: (() -> Unit)? = null) {
-    sheet("Фон карточки") { dialog ->
+    sheet("Фон заметки") { dialog ->
         val colors = context.row()
         for ((i,color) in context.tints.withIndex()) {
             val swatch = View(context).apply {
@@ -112,6 +112,10 @@ internal fun Context.backgroundMenu(onStyle: (ContentValues)->Unit, photo: ()->U
         }
         addView(colors,LinearLayout.LayoutParams(-1,-2).apply { setMargins(0,context.dp(8),0,context.dp(10)) })
         option("Фото из галереи",dialog,photo)
+        swatches(extraPaper) { color ->
+            dialog.dismiss()
+            onStyle(ContentValues().apply { put("bg",color) })
+        }
         option("Свой цвет",dialog) { palette { color -> onStyle(ContentValues().apply { put("bg",color) }) } }
         option("Градиент",dialog) {
             palette { start -> palette { end -> onStyle(ContentValues().apply { put("bg",start); put("end",end) }) } }
@@ -140,4 +144,19 @@ internal fun photoLayers(base: GradientDrawable, image: android.graphics.Bitmap,
     val tone=if (dim<0) 255 else 0
     val veil=ColorDrawable(Color.argb(kotlin.math.abs(dim),tone,tone,tone))
     return android.graphics.drawable.LayerDrawable(arrayOf(base,photo,veil))
+}
+
+internal fun Context.pickFolder(all: List<Card>, ids: List<String>, moveTo: (String)->Unit) {
+    val blocked=descendants(all,ids)
+    val map=all.associateBy { it.id }
+    val places=all.filter { it.folder && it.id !in blocked && it.state==NORMAL && availableParent(it.parent,map) }
+    val paths=places.map { c -> generateSequence(c) { map[it.parent] }.map { it.title }.toList().reversed().joinToString(" / ") }
+    val current=ids.map { map[it]?.parent }.distinct().singleOrNull()
+    val labels=(listOf("Без папки · главный экран")+paths).mapIndexed { i,name ->
+        if (places.getOrNull(i-1)?.id.orEmpty()==current) "✓  $name" else name
+    }
+    choice("Куда переместить",labels) {
+        val destination=places.getOrNull(it-1)?.id.orEmpty()
+        if (current!=destination) moveTo(destination)
+    }
 }

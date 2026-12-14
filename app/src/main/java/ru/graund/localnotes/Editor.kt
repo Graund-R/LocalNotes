@@ -29,6 +29,9 @@ class Editor : Desk() {
     private lateinit var heading: EditText
     private lateinit var body: Writing
     private lateinit var strip: LinearLayout
+    private lateinit var document: LinearLayout
+    private lateinit var colorButton: Button
+    private val typing=TypingColor()
     private lateinit var status: TextView
     private lateinit var count: TextView
     private var color = 0
@@ -59,7 +62,10 @@ class Editor : Desk() {
             filters = arrayOf(InputFilter.LengthFilter(240)); setHintTextColor(muted)
             setPadding(0,0,0,0); setBackgroundColor(Color.TRANSPARENT); isSaveEnabled = false
         }
-        strip.addView(heading); root.addView(strip)
+        document=column()
+        root.addView(document,LinearLayout.LayoutParams(-1,0,1f))
+        strip.addView(heading)
+        document.addView(strip)
         body = Writing(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             setTextColor(ink); setHintTextColor(muted); textSize = 18f
@@ -70,7 +76,12 @@ class Editor : Desk() {
             breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
             setHorizontallyScrolling(false)
         }
-        root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
+        document.addView(body,LinearLayout.LayoutParams(-1,0,1f))
+        body.addTextChangedListener(typing)
+        typing.color=if (settings.contains("ink_$noteId")) settings.getInt("ink_$noteId",0) else null
+        typing.automatic=settings.getBoolean("autoInk_$noteId",false)
+        body.photoChanged={ edited() }
+        body.photoOptions={ photoMenu(it) }
         count = label("",13,muted).apply { setPadding(dp(20),dp(6),dp(20),dp(8)) }
         root.addView(count)
         val tools = row()
@@ -105,7 +116,13 @@ class Editor : Desk() {
         tools.addView(action("↶","Отменить ввод") { focused().onTextContextMenuItem(android.R.id.undo) })
         tools.addView(action("↷","Повторить ввод") { focused().onTextContextMenuItem(android.R.id.redo) })
         tools.addView(action("Найти") { if (ready) search() })
-        val commands = (0 until tools.childCount).map { tools.getChildAt(it) as Button }
+        colorButton=action("А","Цвет текста") { if (ready) chooseInk() }.apply {
+            textSize=19f
+            typeface=Typeface.DEFAULT_BOLD
+        }
+        val commands = (0 until tools.childCount).map { tools.getChildAt(it) as Button } + colorButton
+        tools.addView(colorButton,0)
+        updateInkButton()
         commands.forEachIndexed { index,button ->
             button.visibility = if (settings.getBoolean("tool_$index",true)) View.VISIBLE else View.GONE
         }
@@ -159,6 +176,7 @@ class Editor : Desk() {
                 }
                 heading.isEnabled = true; body.isEnabled = true
                 ready = true
+                typing.enabled=true
                 val field = if (state?.getBoolean("heading") == true) heading else body
                 field.requestFocus()
                 val a = state?.getInt("start") ?: prefs.getInt("cursor_$noteId",0)
@@ -187,6 +205,29 @@ class Editor : Desk() {
     }
     private fun updateCount() { count.text = "Символов · ${body.length()}" }
     private var cardStyle = JSONObject()
+    private fun updateInkButton() {
+        val line=panel(typing.color ?: body.currentTextColor,2)
+        line.setBounds(0,0,dp(22),dp(4))
+        colorButton.setCompoundDrawables(null,null,null,line)
+        colorButton.compoundDrawablePadding=dp(1)
+    }
+    private fun chooseInk() {
+        val from=start
+        val to=end
+        inkMenu(typing.color) { chosen ->
+            typing.color=chosen
+            typing.automatic=chosen==null
+            val change=settings.edit().putBoolean("autoInk_$noteId",typing.automatic)
+            if (chosen==null) change.remove("ink_$noteId") else change.putInt("ink_$noteId",chosen)
+            change.apply()
+            if (from<to) {
+                text.paintRange(from,to,chosen)
+                edited()
+            }
+            updateInkButton()
+            focusAt(to)
+        }
+    }
     private fun paintStrip() {
         val style=cardStyle
         val bg=style.optInt("bg",tints.getOrElse(color) { tints.first() })
@@ -195,19 +236,33 @@ class Editor : Desk() {
             tile.orientation=android.graphics.drawable.GradientDrawable.Orientation.TL_BR
             tile.colors=intArrayOf(bg,style.getInt("end"))
         }
-        strip.background=tile
+        document.background=tile
         val fg=style.optInt("fg",if (style.has("bg")) contrast(bg) else ink)
+        body.setTextColor(fg)
+        body.setHintTextColor(fg and 0x00ffffff or 0x99000000.toInt())
+        body.highlightColor=fg and 0x00ffffff or 0x55000000
+        updateInkButton()
         heading.setTextColor(fg)
         heading.setHintTextColor(fg and 0x00ffffff or 0x99000000.toInt())
         val photo=style.optString("photo")
-        if (photo.isNotEmpty()) Photos.load(this,photo,500) { bitmap ->
-            if (bitmap!=null && strip.background===tile) {
-                strip.background=photoLayers(tile,bitmap,style)
+        if (photo.isNotEmpty()) Photos.load(this,photo,1200) { bitmap ->
+            if (bitmap!=null && document.background===tile) {
+                document.background=photoLayers(tile,bitmap,style)
             }
         }
     }
     private fun chooseBackground() {
-        backgroundMenu(::changeBackground, { imagePicker(4) })
+        backgroundMenu(::changeBackground, { imagePicker(4) }, if (cardStyle.has("photo")) {
+            { choice("Яркость фона",listOf("Светлее на 50 %","Светлее на 25 %","Без наложения","Темнее на 25 %","Темнее на 50 %","Темнее на 75 %")) { index ->
+                save()
+                mutate("Яркость изменена",{
+                    patch(listOf(noteId)) { c ->
+                        val style=c.style.json().put("dim",(index-2)*64).put("fg",if (index<2) Color.BLACK else Color.WHITE)
+                        android.content.ContentValues().apply { put("style",style.toString()) }
+                    }
+                })
+            } }
+        } else null)
     }
     private fun changeBackground(values: android.content.ContentValues) {
         if (revision==0L && intent.getStringExtra("id")==null) edited()
@@ -293,10 +348,19 @@ class Editor : Desk() {
         )
         if (body.hasCopy()) actions["Вставить из LocalNotes"] = { body.pasteCopy(); photos() }
         if (blockClip != null) actions["Вставить блок"] = { insert(clipCopy()) }
+        if (loadedState==NORMAL) actions["Папка"]={
+            if (revision==0L && intent.getStringExtra("id")==null) edited()
+            save()
+            work({ db.cards(includeAll=true) }) { cards ->
+                pickFolder(cards,listOf(noteId)) { destination ->
+                    mutate("Заметка перемещена",{ move(listOf(noteId),destination) })
+                }
+            }
+        }
         if (loadedState==NORMAL) actions["В архив"] = { sendTo(ARCHIVE) }
         if (loadedState==ARCHIVE) actions["Вернуть из архива"] = { sendTo(NORMAL) }
         actions["Удалить"] = { confirm("Переместить в корзину?","Заметку можно будет восстановить.","Удалить") { sendTo(TRASH) } }
-        commands("Заметка",actions,listOf("Найти и заменить","Оглавление","История версий","В архив","Вернуть из архива","Удалить"))
+        commands("Заметка",actions,listOf("Папка","Найти и заменить","Оглавление","История версий","В архив","Вернуть из архива","Удалить"))
     }
     private var loadedState = NORMAL
     override fun reload() {
@@ -378,7 +442,10 @@ class Editor : Desk() {
     }
     private fun restoreNote(note: Note) {
         heading.setText(note.title); color=note.color; paintStrip()
-        body.setText(Documents.decode(note.body,note.marks)); photos(); edited(); save()
+        typing.enabled=false
+        body.setText(Documents.decode(note.body,note.marks))
+        typing.enabled=true
+        photos(); edited(); save()
     }
     private fun format() {
         val formats = listOf("Жирный","Курсив","Подчёркнутый","Зачёркнутый","Заголовок 1","Заголовок 2","Заголовок 3","Цвет текста","Выделение цветом","Размер","Ссылка","Слева","По центру","Справа","• Список","1. Список","Увеличить отступ","Уменьшить отступ","Очистить оформление")
@@ -402,7 +469,7 @@ class Editor : Desk() {
                 2 -> mark(UnderlineSpan())
                 3 -> mark(StrikethroughSpan())
                 in 4..6 -> mark(RelativeSizeSpan(listOf(1.7f,1.45f,1.2f)[i-4]))
-                7 -> palette { mark(ForegroundColorSpan(it)) }
+                7 -> chooseInk()
                 8 -> palette { mark(BackgroundColorSpan(it)) }
                 9 -> choice("Размер",listOf("75 %","100 %","125 %","150 %","200 %")) { mark(RelativeSizeSpan(listOf(.75f,1f,1.25f,1.5f,2f)[it])) }
                 10 -> prompt("Адрес","https://") { mark(URLSpan(it)) }
@@ -565,7 +632,7 @@ class Editor : Desk() {
             return true
         }
         when (tag.kind) {
-            "photo" -> if (tag.hitArea.contains(x,y)) photoMenu(tag)
+            "photo" -> if (tag.hitArea.contains(x,y)) body.selectPhoto(tag)
             "block" -> {
                 if (!tag.hitArea.contains(x,y)) return false
                 val more = x >= tag.hitArea.right-dp(28)
@@ -685,9 +752,7 @@ class Editor : Desk() {
                     dialog.setContentView(view); dialog.show()
                     Photos.load(this,tag.info.getString("file"),1800) { view.setImageBitmap(it) }
                 }
-                1 -> choice("Ширина",listOf("25 %","40 %","60 %","80 %","100 %")) { index ->
-                    tag.info.put("scale",listOf(25,40,60,80,100)[index]); photos(); edited()
-                }
+                1 -> body.selectPhoto(tag)
                 2 -> prompt("Подпись",tag.name) { tag.info.put("name",it); photos(); edited() }
                 3 -> choice("Выравнивание абзаца",listOf("Слева","По центру","Справа")) { i ->
                     text.getSpans(pos,pos+1,AlignmentSpan.Standard::class.java).forEach { text.removeSpan(it) }
