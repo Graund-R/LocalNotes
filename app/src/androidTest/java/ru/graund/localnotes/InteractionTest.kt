@@ -113,6 +113,48 @@ class InteractionTest {
         }
     }
 
+    @Test fun fullWidthTitleBandOnCardAndEditor() {
+        val folder=uid()
+        val id=uid()
+        val name="Полоса "+id.take(5)
+        db.create(Note(folder,"Заголовки","",0),"",true)
+        db.create(Note(id,name,"Содержимое",2),folder)
+        context.settings.edit().putString("folder",folder).commit()
+        val custom=Color.parseColor("#642C3B")
+        ActivityScenario.launch<Home>(Intent(context,Home::class.java)).use { screen ->
+            fun checkBand(expected: Int?) {
+                waitUntil("Полоса заголовка") {
+                    var found=false
+                    screen.onActivity { home ->
+                        val title=home.views().filterIsInstance<TextView>().find { it.text.toString()==name } ?: return@onActivity
+                        val band=title.parent as ViewGroup
+                        val box=band.parent as View
+                        val color=(band.background as android.graphics.drawable.ColorDrawable).color
+                        found=band.width>0 && band.width==box.width && band.left==0 &&
+                            band.tree().any { it.contentDescription=="Действия · "+name } &&
+                            color!=Color.TRANSPARENT && color!=home.tints[2] && (expected==null || expected==color)
+                    }
+                    found
+                }
+            }
+            checkBand(null)
+            screen.onActivity { it.click("Действия · "+name) }
+            pressSheet("Цвет заголовка")
+            pressSheet("#642C3B")
+            checkBand(custom)
+        }
+        ActivityScenario.launch<Editor>(Intent(context,Editor::class.java).putExtra("id",id)).use { screen ->
+            idle()
+            screen.onActivity { editor ->
+                val field=editor.views().filterIsInstance<EditText>().single { it.hint=="Название" }
+                val strip=field.parent as View
+                assertEquals(custom,(strip.background as android.graphics.drawable.ColorDrawable).color)
+                assertEquals(editor.body().width,strip.width)
+                assertEquals(Color.WHITE,field.currentTextColor)
+            }
+        }
+    }
+
     @Test fun previewGradientAndKeepTitleIndependent() {
         val id=uid()
         db.save(Note(id,"Заголовок","Содержимое",0))

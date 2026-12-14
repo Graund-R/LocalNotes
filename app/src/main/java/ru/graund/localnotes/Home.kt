@@ -393,7 +393,9 @@ class Home : Desk() {
                 return
             }
             val pad = dp(if (density > 2) 10 else 16)
-            box.setPadding(pad,pad,pad,pad)
+            box.setPadding(0,0,0,0)
+            box.clipToOutline=true
+            box.outlineProvider=ViewOutlineProvider.BACKGROUND
             val s = item.style.json()
             val bg = s.optInt("bg",tints[item.color])
             val fg = s.optInt("fg",if (s.has("bg")) contrast(bg) else ink)
@@ -403,21 +405,24 @@ class Home : Desk() {
             box.background = tile
             val key = s.optString("photo")
             if (key.isNotEmpty()) backgroundPhoto(box,key,s,tile,item.id)
-            val top = row()
-            val prefix = s.optString("icon",if (item.folder) "▰" else "")
-            top.fill(label("",if (density>2) 17 else 21,s.titleInk(fg)).apply {
-                if (s.has("titleBg")) {
-                    background=panel(s.getInt("titleBg"),9)
-                    setPadding(dp(6),dp(4),dp(6),dp(4))
-                }
+            val band=s.titleBand(bg)
+            val titleColor=s.titleInk(band,fg)
+            val top = row().apply {
+                setBackgroundColor(band)
+                setPadding(pad,dp(7),dp(5),dp(7))
+            }
+            val prefix = s.optString("icon","")
+            top.fill(label("",if (density>2) 17 else 21,titleColor).apply {
                 text = highlight(listOf(prefix,item.title.ifBlank { "Без названия" }).filter { it.isNotBlank() }.joinToString(" "))
                 serif(); maxLines = 3; ellipsize = TextUtils.TruncateAt.END
             })
-            top.addView(cardMenu(item,fg))
-            box.addView(top)
+            top.addView(cardMenu(item,titleColor))
+            box.addView(top,-1,-2)
+            val content=column().apply { setPadding(pad,0,pad,pad) }
+            box.addView(content,-1,-2)
             if (!item.folder) {
                 val preview = s.optInt("preview",0)
-                if (preview==5) livePreview(box,item,s,fg)
+                if (preview==5) livePreview(content,item,s,fg)
                 val lines = item.preview.lines()
                 val checks = lines.filter { it.trimStart().startsWith("☐") || it.trimStart().startsWith("☑") }
                 val text = when (preview) {
@@ -427,19 +432,19 @@ class Home : Desk() {
                     4 -> s.optString("excerpt")
                     else -> item.preview.trim()
                 }
-                if (text.isNotBlank()) box.addView(label("",15,fg).apply {
+                if (text.isNotBlank()) content.addView(label("",15,fg).apply {
                     this.text = highlight(text); maxLines = s.optInt("lines",if (density==1) 4 else 9)
                     ellipsize = TextUtils.TruncateAt.END; setPadding(0,dp(9),0,0)
                 })
                 if (checks.isNotEmpty() && preview!=1 && preview!=3 && selected.isEmpty() && page==NORMAL) {
                     val next = checks.indexOfFirst { '☐' in it }
-                    box.addView(action(if (next<0) "☑ Все" else "☐ Отметить","Отметить пункт") {
+                    content.addView(action(if (next<0) "☑ Все" else "☐ Отметить","Отметить пункт") {
                         choice("Чек-лист",checks) { index -> toggleCheck(item,index) }
                     }.apply { setTextColor(fg); setPadding(0,0,0,0) })
                 }
             }
-            if (item.tags.isNotEmpty()) box.addView(label(item.tags,13,fg).apply { setPadding(0,dp(9),0,0) })
-            if (!s.optBoolean("hide")) box.addView(label(if (item.folder) "Внутри · ${all.count { it.parent == item.id && it.state==NORMAL }}" else DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.changed)),12,fg).apply {
+            if (item.tags.isNotEmpty()) content.addView(label(item.tags,13,fg).apply { setPadding(0,dp(9),0,0) })
+            if (!s.optBoolean("hide")) content.addView(label(if (item.folder) "Внутри · ${all.count { it.parent == item.id && it.state==NORMAL }}" else DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.changed)),12,fg).apply {
                 alpha = 0.72f; setPadding(0,dp(14),0,0)
             })
         }
@@ -570,6 +575,9 @@ class Home : Desk() {
                 backgroundMenu(example.style.json(),tints[example.color],example.title,example.preview.take(240),{ values -> applyBackground(ids,values) },
                     { photoTargets=ids; imagePicker(21) }, { customize(ids,cards.first()) })
             }
+            if (cards.none { it.folder }) actions["Цвет заголовка"]={
+                titleMenu(cards.first().style.json()) { values -> applyBackground(ids,values) }
+            }
             actions["Теги"] = {
                 prompt("Теги через запятую",one?.tags.orEmpty()) { tags ->
                     applyAction("Теги обновлены") { patch(ids) { ContentValues().apply { put("tags",tags.trim()) } } }
@@ -607,7 +615,7 @@ class Home : Desk() {
         val common=when {
             page==TRASH -> listOf("Восстановить","Удалить навсегда","Выделить")
             one?.folder==true -> listOf("Добавить заметки","Переименовать","Цвет папки","В папку","Вынуть из папки","Выделить","Удалить")
-            else -> listOf("В папку","Вынуть из папки","Фон карточки","Выделить","В архив","Вернуть в заметки","Удалить")
+            else -> listOf("В папку","Вынуть из папки","Фон карточки","Цвет заголовка","Выделить","В архив","Вернуть в заметки","Удалить")
         }
         commands(one?.title?.ifBlank { "Без названия" } ?: "Выбрано · ${ids.size}",actions,common)
     }

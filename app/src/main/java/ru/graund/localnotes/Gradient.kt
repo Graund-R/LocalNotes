@@ -10,8 +10,18 @@ import android.widget.*
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
-internal fun JSONObject.titleInk(default: Int) =
-    optInt("titleFg",if (has("titleBg")) contrast(getInt("titleBg")) else default)
+internal fun JSONObject.titleBand(base: Int, photo: Boolean = has("photo")): Int {
+    if (has("titleBg")) return getInt("titleBg")
+    if (optBoolean("plainTitle")) return Color.TRANSPARENT
+    if (photo) return Color.rgb(45,69,65)
+    // Keep the hue of the paper, with a visible step in lightness on either theme.
+    val light=Color.luminance(base)>.19
+    fun shade(n: Int) = if (light) n*78/100 else n+(255-n)*24/100
+    return Color.rgb(shade(Color.red(base)),shade(Color.green(base)),shade(Color.blue(base)))
+}
+
+internal fun JSONObject.titleInk(band: Int, default: Int) =
+    optInt("titleFg",if (band==Color.TRANSPARENT) default else contrast(band))
 
 internal fun Context.gradientEditor(style: JSONObject, base: Int, title: String, sample: String,
                                     applyColors: (Int,Int)->Unit) {
@@ -33,7 +43,6 @@ internal fun Context.gradientEditor(style: JSONObject, base: Int, title: String,
         maxLines=1
         ellipsize=android.text.TextUtils.TruncateAt.END
         setPadding(dp(16),dp(12),dp(16),dp(8))
-        if (style.has("titleBg")) setBackgroundColor(style.getInt("titleBg"))
     }
     val body=label(sample.ifBlank { "Так будет выглядеть текст заметки" },16).apply {
         maxLines=4
@@ -50,7 +59,9 @@ internal fun Context.gradientEditor(style: JSONObject, base: Int, title: String,
             this.colors=colors.copyOf()
         }
         val inkColor=contrast(colors[0])
-        heading.setTextColor(style.titleInk(inkColor))
+        val band=style.titleBand(colors[0],false)
+        heading.setBackgroundColor(band)
+        heading.setTextColor(style.titleInk(band,inkColor))
         body.setTextColor(inkColor)
         for (i in colors.indices) {
             chips[i].background=panel(colors[i],12)

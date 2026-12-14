@@ -94,6 +94,28 @@ internal fun Desk.imagePicker(code: Int) {
     }
 }
 
+internal fun Context.titleMenu(style: JSONObject,onStyle: (ContentValues)->Unit) {
+    sheet("Цвет заголовка") { window ->
+        fun choose(key: String) {
+            inkMenu(if (style.has(key)) style.getInt(key) else null) { color ->
+                onStyle(ContentValues().apply { if (color==null) putNull(key) else put(key,color) })
+            }
+        }
+        swatches(extraPaper,style.optInt("titleBg")) { color ->
+            window.dismiss()
+            onStyle(ContentValues().apply { put("titleBg",color) })
+        }
+        option("Фон заголовка",window) { choose("titleBg") }
+        option("Текст заголовка",window) { choose("titleFg") }
+        option("Автоматический цвет",window) {
+            onStyle(ContentValues().apply { putNull("titleBg"); putNull("titleFg") })
+        }
+        option("Как у заметки",window) {
+            onStyle(ContentValues().apply { putNull("titleBg"); putNull("titleFg"); put("plainTitle",true) })
+        }
+    }
+}
+
 internal fun Context.backgroundMenu(style: JSONObject, base: Int, title: String, sample: String, onStyle: (ContentValues)->Unit, photo: ()->Unit, more: (() -> Unit)? = null) {
     sheet("Фон заметки") { dialog ->
         val colors = context.row()
@@ -117,21 +139,7 @@ internal fun Context.backgroundMenu(style: JSONObject, base: Int, title: String,
                 onStyle(ContentValues().apply { put("bg",start); put("end",end) })
             }
         }
-        option("Цвет заголовка",dialog) {
-            sheet("Заголовок") { window ->
-                fun choose(key: String) {
-                    window.dismiss()
-                    inkMenu(if (style.has(key)) style.getInt(key) else null) { color ->
-                        onStyle(ContentValues().apply { if (color==null) putNull(key) else put(key,color) })
-                    }
-                }
-                option("Фон заголовка",window) { choose("titleBg") }
-                option("Текст заголовка",window) { choose("titleFg") }
-                option("Как у заметки",window) {
-                    onStyle(ContentValues().apply { putNull("titleBg"); putNull("titleFg") })
-                }
-            }
-        }
+        option("Цвет заголовка",dialog) { titleMenu(style,onStyle) }
         swatches(extraPaper) { color ->
             dialog.dismiss()
             onStyle(ContentValues().apply { put("bg",color) })
@@ -147,6 +155,10 @@ internal fun Card.backgroundValues(input: ContentValues): ContentValues {
     val result = ContentValues()
     val config = style.json()
     if (input.containsKey("titleBg") || input.containsKey("titleFg")) {
+        if (input.containsKey("titleBg")) {
+            if (input.getAsBoolean("plainTitle")==true) config.put("plainTitle",true)
+            else config.remove("plainTitle")
+        }
         for (key in listOf("titleBg","titleFg")) if (input.containsKey(key)) {
             if (input.get(key)==null) config.remove(key) else config.put(key,input.getAsInteger(key))
         }

@@ -242,8 +242,9 @@ class Editor : Desk() {
         body.setHintTextColor(fg and 0x00ffffff or 0x99000000.toInt())
         body.highlightColor=fg and 0x00ffffff or 0x55000000
         updateInkButton()
-        strip.setBackgroundColor(style.optInt("titleBg",Color.TRANSPARENT))
-        val titleColor=style.titleInk(fg)
+        val band=style.titleBand(bg)
+        strip.setBackgroundColor(band)
+        val titleColor=style.titleInk(band,fg)
         heading.setTextColor(titleColor)
         heading.setHintTextColor(titleColor and 0x00ffffff or 0x99000000.toInt())
         val photo=style.optString("photo")
@@ -348,6 +349,7 @@ class Editor : Desk() {
             "Новая заметка из выделения" to { extract() },
             "История версий" to { history() }
         )
+        actions["Цвет заголовка"]={ titleMenu(cardStyle,::changeBackground) }
         if (body.hasCopy()) actions["Вставить из LocalNotes"] = { body.pasteCopy(); photos() }
         if (blockClip != null) actions["Вставить блок"] = { insert(clipCopy()) }
         if (loadedState==NORMAL) actions["Папка"]={
@@ -362,7 +364,7 @@ class Editor : Desk() {
         if (loadedState==NORMAL) actions["В архив"] = { sendTo(ARCHIVE) }
         if (loadedState==ARCHIVE) actions["Вернуть из архива"] = { sendTo(NORMAL) }
         actions["Удалить"] = { confirm("Переместить в корзину?","Заметку можно будет восстановить.","Удалить") { sendTo(TRASH) } }
-        commands("Заметка",actions,listOf("Папка","Найти и заменить","Оглавление","История версий","В архив","Вернуть из архива","Удалить"))
+        commands("Заметка",actions,listOf("Цвет заголовка","Папка","Найти и заменить","Оглавление","История версий","В архив","Вернуть из архива","Удалить"))
     }
     private var loadedState = NORMAL
     override fun reload() {
