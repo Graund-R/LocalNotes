@@ -250,7 +250,7 @@ class Editor : Desk() {
         body.setHintTextColor(fg and 0x00ffffff or 0x99000000.toInt())
         body.highlightColor=fg and 0x00ffffff or 0x55000000
         updateInkButton()
-        val band=style.titleBand(bg,tints[0])
+        val band=style.titleBand(tints[5])
         strip.setBackgroundColor(band)
         val titleColor=style.titleInk(band,fg)
         heading.setTextColor(titleColor)
@@ -283,7 +283,7 @@ class Editor : Desk() {
         val previous=color
         color=values.getAsInteger("color") ?: color
         mutate("Фон изменён",{
-            val undo=patch(listOf(noteId)) { it.backgroundValues(values,tints.getOrElse(it.color){tints[0]},tints[0]) }
+            val undo=patch(listOf(noteId)) { it.backgroundValues(values) }
             val revert: () -> Unit = {
                 undo()
                 runOnUiThread {

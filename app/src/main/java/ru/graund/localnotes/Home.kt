@@ -451,7 +451,7 @@ class Home : Desk() {
             box.background = tile
             val key = s.optString("photo")
             if (s.photoVisible()) backgroundPhoto(box,key,s,tile,item.id)
-            val band=s.titleBand(bg,tints[0])
+            val band=s.titleBand(tints[5])
             val titleColor=s.titleInk(band,fg)
             val top = row().apply {
                 setBackgroundColor(band)
@@ -772,12 +772,12 @@ class Home : Desk() {
                         style(ids) { put("zoom",listOf(100,125,150,200)[z]); put("x",p%3*50); put("y",p/3*50) }
                     }
                 }
-                10 -> applyAction("Оформление сброшено") { patch(ids) { ContentValues().apply { put("style","{\"titleDefault\":true}"); put("color",0) } } }
+                10 -> applyAction("Оформление сброшено") { patch(ids) { ContentValues().apply { put("style",""); put("color",0) } } }
             }
         }
     }
     private fun applyBackground(ids: List<String>,values: ContentValues) {
-        applyAction("Фон изменён") { patch(ids) { it.backgroundValues(values,tints.getOrElse(it.color){tints[0]},tints[0]) } }
+        applyAction("Фон изменён") { patch(ids) { it.backgroundValues(values) } }
     }
     private fun backgroundPhoto(box: LinearLayout,key: String,s: org.json.JSONObject,base: GradientDrawable,id: String) {
         val token = Any()

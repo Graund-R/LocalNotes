@@ -473,12 +473,12 @@ class InteractionTest {
                 Variant("plain/100",5,100,plain=true)
             )
             fun apply(v:Variant) {
-                val style=org.json.JSONObject().put("photo",key).put("photoOpacity",v.opacity).put("titleDefault",true)
+                val style=org.json.JSONObject().put("photo",key).put("photoOpacity",v.opacity)
                 v.bg?.let { style.put("bg",it) };v.end?.let { style.put("end",it) }
-                v.manual?.let { style.put("titleBg",it);style.remove("titleDefault") };if(v.plain) { style.put("plainTitle",true);style.remove("titleDefault") }
+                v.manual?.let { style.put("titleBg",it) };if(v.plain) style.put("plainTitle",true)
                 db.patch(listOf(id)) { ContentValues().apply { put("color",v.color);put("style",style.toString()) } }
             }
-            fun expected(ctx:android.content.Context,v:Variant)=v.manual ?: if(v.plain) Color.TRANSPARENT else shade(ctx.tints[0])
+            fun expected(ctx:android.content.Context,v:Variant)=v.manual ?: if(v.plain) Color.TRANSPARENT else shade(ctx.tints[5])
             for(theme in listOf(1,2)) {
                 context.settings.edit().clear().putInt("theme",theme).putString("folder",folder).commit()
                 for(v in variants) {
