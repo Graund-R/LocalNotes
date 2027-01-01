@@ -504,6 +504,8 @@ class InteractionTest {
                 val field=it.body(); val span=field.text.getSpans(2,5,android.text.style.ForegroundColorSpan::class.java).single()
                 assertEquals(Color.parseColor("#305BD8"),span.foregroundColor)
                 assertEquals(2,field.selectionStart); assertEquals(5,field.selectionEnd)
+                field.text.setSpan(android.text.style.StrikethroughSpan(),8,12,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                assertTrue(field.tapped(6,0f,0f));assertEquals("☐ Чай\n☑ Хлеб",field.text.toString())
             }
         }
         idle()
@@ -512,10 +514,11 @@ class InteractionTest {
             waitUntil("Цвет чек-листа не показан на карточке") {
                 var found=false
                 screen.onActivity { home ->
-                    val preview=home.views().filterIsInstance<TextView>().firstOrNull { it.text.toString()=="☐ Чай\n☐ Хлеб" }?.text as? android.text.Spanned
+                    val preview=home.views().filterIsInstance<TextView>().firstOrNull { it.text.toString()=="☐ Чай\n☑ Хлеб" }?.text as? android.text.Spanned
+                    assertFalse(home.views().filterIsInstance<Button>().any { it.text.toString().contains("Отметить") || it.contentDescription=="Отметить пункт" })
                     found=preview?.getSpans(2,5,android.text.style.ForegroundColorSpan::class.java)?.any {
                         it.foregroundColor==Color.parseColor("#305BD8")
-                    } == true
+                    } == true && preview.getSpans(8,12,android.text.style.StrikethroughSpan::class.java).isNotEmpty()
                 }
                 found
             }
@@ -523,55 +526,75 @@ class InteractionTest {
     }
 
     @Test fun selectedParagraphsBecomeSeparateItemsWithoutLosingMarks() {
-        val id=uid()
-        val original="До\nАльфа\n\n☑ Бета\nГамма\nПосле"
-        ActivityScenario.launch<Editor>(Intent(context,Editor::class.java).putExtra("id",id)).use { screen ->
-            idle()
-            screen.onActivity { editor ->
-                val field=editor.body();field.setText(original)
-                val a=original.indexOf("Альфа");val b=original.indexOf("Бета")
-                field.text.setSpan(android.text.style.ForegroundColorSpan(Color.RED),a,a+5,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                field.text.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD),b,b+4,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                field.setSelection(a+2,original.indexOf("Гамма")+2)
-                editor.click("Чек-лист")
-            }
-            pressSheet("Добавить пункт")
-            val checked="До\n☐ Альфа\n☐ \n☑ Бета\n☐ Гамма\nПосле"
-            screen.onActivity { editor ->
-                val field=editor.body(); assertEquals(checked,field.text.toString())
-                val a=checked.indexOf("Альфа");val b=checked.indexOf("Бета")
-                assertTrue(field.text.getSpans(a,a+5,android.text.style.ForegroundColorSpan::class.java).any { it.foregroundColor==Color.RED })
-                assertTrue(field.text.getSpans(b,b+4,android.text.style.StyleSpan::class.java).any { it.style==android.graphics.Typeface.BOLD })
-                assertTrue(field.onTextContextMenuItem(android.R.id.undo))
-                assertEquals(original,field.text.toString())
-                assertTrue(field.onTextContextMenuItem(android.R.id.redo))
-                assertEquals(checked,field.text.toString())
-                field.setSelection(checked.indexOf("☐"),checked.indexOf("После"))
-                editor.click("Формат текста")
-            }
-            pressSheet("• Список")
-            val bulleted="До\n• Альфа\n• \n• Бета\n• Гамма\nПосле"
-            screen.onActivity { editor ->
-                val field=editor.body();assertEquals(bulleted,field.text.toString())
-                field.setSelection(bulleted.indexOf("•"),bulleted.indexOf("После"))
-                editor.click("Формат текста")
-            }
-            pressSheet("1. Список")
-            val numbered="До\n1. Альфа\n2. \n3. Бета\n4. Гамма\nПосле"
-            screen.onActivity { editor ->
-                val field=editor.body();assertEquals(numbered,field.text.toString())
-                val a=numbered.indexOf("Альфа")
-                assertTrue(field.text.getSpans(a,a+5,android.text.style.ForegroundColorSpan::class.java).any { it.foregroundColor==Color.RED })
-            }
-            waitUntil("Список не записан") { db.read(id)?.body==numbered }
-            screen.recreate();idle()
-            screen.onActivity { editor ->
-                val field=editor.body();assertEquals(numbered,field.text.toString())
-                val a=numbered.indexOf("Альфа")
-                assertTrue(field.text.getSpans(a,a+5,android.text.style.ForegroundColorSpan::class.java).any { it.foregroundColor==Color.RED })
-            }
+        val id=uid();val key=uid()
+        val file=context.photoFile(key)
+        Bitmap.createBitmap(20,20,Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }.let { image ->
+            file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG,100,it) };image.recycle()
         }
-        assertTrue(db.read(id)!!.marks.contains("ink"))
+        try {
+            val original="До\nАльфа\n\n☑ Бета\nГамма "+OBJECT+"\n2027. год\nПосле"
+            var originalMarks=""
+            ActivityScenario.launch<Editor>(Intent(context,Editor::class.java).putExtra("id",id)).use { screen ->
+                idle()
+                screen.onActivity { editor ->
+                    val field=editor.body();field.setText(original)
+                    val a=original.indexOf("Альфа");val b=original.indexOf("Бета");val photo=original.indexOf(OBJECT)
+                    field.text.setSpan(android.text.style.ForegroundColorSpan(Color.RED),a,a+5,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    field.text.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD),b,b+4,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    field.text.setSpan(Tag(org.json.JSONObject().put("k","photo").put("id",uid()).put("file",key).put("name","Объект")),photo,photo+1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    originalMarks=Documents.encode(field.text)
+                    field.setSelection(a+2,original.indexOf("год")+1)
+                    editor.click("Чек-лист")
+                }
+                pressSheet("Добавить пункт")
+                val checked="До\n☐ Альфа\n☐ \n☑ Бета\n☐ Гамма "+OBJECT+"\n☐ 2027. год\nПосле"
+                screen.onActivity { editor ->
+                    val field=editor.body(); assertEquals(checked,field.text.toString())
+                    val a=checked.indexOf("Альфа");val b=checked.indexOf("Бета")
+                    assertTrue(field.text.getSpans(a,a+5,android.text.style.ForegroundColorSpan::class.java).any { it.foregroundColor==Color.RED })
+                    assertTrue(field.text.getSpans(b,b+4,android.text.style.StyleSpan::class.java).any { it.style==android.graphics.Typeface.BOLD })
+                    val afterMarks=Documents.encode(field.text)
+                    fun stable(marks:String)=marks.marks().map { it.toString() }.sorted()
+                    assertTrue(field.onTextContextMenuItem(android.R.id.undo))
+                    assertEquals(original,field.text.toString());assertEquals(stable(originalMarks),stable(Documents.encode(field.text)))
+                    assertEquals(key,field.text.getSpans(0,field.length(),Tag::class.java).single().info.getString("file"))
+                    assertTrue(field.onTextContextMenuItem(android.R.id.redo))
+                    assertEquals(checked,field.text.toString());assertEquals(stable(afterMarks),stable(Documents.encode(field.text)))
+                    field.setSelection(checked.indexOf("☐"),checked.indexOf("После"))
+                    editor.click("Формат текста")
+                }
+                pressSheet("• Список")
+                val bulleted="До\n• Альфа\n• \n• Бета\n• Гамма "+OBJECT+"\n• 2027. год\nПосле"
+                screen.onActivity { editor ->
+                    val field=editor.body();assertEquals(bulleted,field.text.toString())
+                    field.setSelection(bulleted.indexOf("•"),bulleted.indexOf("После"))
+                    editor.click("Формат текста")
+                }
+                pressSheet("1. Список")
+                val numbered="До\n1. Альфа\n2. \n3. Бета\n4. Гамма "+OBJECT+"\n5. 2027. год\nПосле"
+                screen.onActivity { editor ->
+                    val field=editor.body();assertEquals(numbered,field.text.toString())
+                    val a=numbered.indexOf("Альфа")
+                    assertTrue(field.text.getSpans(a,a+5,android.text.style.ForegroundColorSpan::class.java).any { it.foregroundColor==Color.RED })
+                    assertEquals(key,field.text.getSpans(0,field.length(),Tag::class.java).single().info.getString("file"))
+                }
+                waitUntil("Список не записан") { db.read(id)?.body==numbered }
+                screen.recreate();idle()
+                screen.onActivity { editor ->
+                    val field=editor.body();assertEquals(numbered,field.text.toString())
+                    val a=numbered.indexOf("Альфа")
+                    assertTrue(field.text.getSpans(a,a+5,android.text.style.ForegroundColorSpan::class.java).any { it.foregroundColor==Color.RED })
+                    assertEquals(key,field.text.getSpans(0,field.length(),Tag::class.java).single().info.getString("file"))
+                }
+            }
+            val source=requireNotNull(db.read(id));assertTrue(source.marks.contains("ink"))
+            val tempName=uid()+".db";val temp=Notes(context,tempName);val zip=File(context.cacheDir,uid()+".zip")
+            try {
+                temp.save(source);Backup.export(context,temp,Uri.fromFile(zip),false)
+                temp.save(source.copy(body="Изменён",marks=""));Backup.restore(context,temp,Uri.fromFile(zip))
+                assertEquals(source,temp.read(id));assertNotNull(context.bitmap(key,20))
+            } finally { temp.close();context.deleteDatabase(tempName);zip.delete() }
+        } finally { file.delete() }
     }
     @Test fun titleImageFromGalleryPersistsWithoutChangingBackground() {
         val folder=uid(); val id=uid(); val name="Ярлык "+id.take(6)

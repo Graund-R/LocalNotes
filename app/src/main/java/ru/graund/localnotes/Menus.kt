@@ -197,11 +197,8 @@ internal fun Card.backgroundValues(input: ContentValues): ContentValues {
 }
 
 private fun JSONObject.dropLegacyTone() {
-    // Older photo styles bundled a default foreground with the tone. Retain all other style keys.
-    if (has("dim")) {
-        val oldDefault=if (optInt("dim")<0) Color.BLACK else Color.WHITE
-        if (optInt("fg",0)==oldDefault) remove("fg")
-    }
+    // v0.2.6 did not distinguish an automatically chosen foreground from a user-selected one.
+    // Preserve the stored foreground verbatim rather than guessing and discarding a user's color.
     remove("dim")
 }
 internal fun JSONObject.photoOpacity(): Int = optInt("photoOpacity",100).coerceIn(0,100)
@@ -209,6 +206,8 @@ internal fun JSONObject.photoVisible(): Boolean = optString("photo").isNotBlank(
 internal fun JSONObject.backgroundInk(base: Int,defaultInk: Int): Int =
     optInt("fg",if (photoVisible() && photoOpacity()>=35) Color.WHITE else if (has("bg")) contrast(base) else defaultInk)
 
+internal fun JSONObject.backgroundShadow(base: Int,fg: Int): Boolean =
+    photoVisible() || (has("fg") && contrast(base)==contrast(fg))
 internal fun TextView.photoTextShadow(visible: Boolean, ink: Int) {
     // Contrast aid for busy photos without tinting the photo itself.
     if (visible) setShadowLayer(context.dp(2).toFloat(),0f,0f,if (Color.luminance(ink)>.19) Color.BLACK else Color.WHITE)
@@ -253,7 +252,7 @@ internal fun Context.opacityEditor(style: JSONObject, base: Int, title: String, 
             val fg=config.backgroundInk(bg,ctx.ink)
             val band=config.titleBand(bg)
             head.setBackgroundColor(band); head.setTextColor(config.titleInk(band,fg))
-            body.setTextColor(fg); body.photoTextShadow(config.photoVisible(),fg)
+            body.setTextColor(fg); body.photoTextShadow(config.backgroundShadow(bg,fg),fg)
             caption.text="Непрозрачность фото: "+slider.progress+" %"
         }
         slider.setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {

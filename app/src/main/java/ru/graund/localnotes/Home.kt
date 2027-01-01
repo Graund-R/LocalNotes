@@ -491,7 +491,7 @@ class Home : Desk() {
                 }
                 if (text.isNotBlank()) {
                     val previewText=label("",15,fg).apply {
-                        photoTextShadow(s.photoVisible(),fg)
+                        photoTextShadow(s.backgroundShadow(bg,fg),fg)
                         this.text = highlight(text); maxLines = s.optInt("lines",if (density==1) 4 else 9)
                         ellipsize = TextUtils.TruncateAt.END; setPadding(0,dp(9),0,0)
                     }
@@ -512,16 +512,11 @@ class Home : Desk() {
                         }
                     }
                 }
-                if (checks.isNotEmpty() && preview!=1 && preview!=3 && selected.isEmpty() && page==NORMAL) {
-                    val next = checks.indexOfFirst { '☐' in it }
-                    content.addView(action(if (next<0) "☑ Все" else "☐ Отметить","Отметить пункт") {
-                        choice("Чек-лист",checks) { index -> toggleCheck(item,index) }
-                    }.apply { setTextColor(fg); photoTextShadow(s.photoVisible(),fg); setPadding(0,0,0,0) })
-                }
+
             }
-            if (item.tags.isNotEmpty()) content.addView(label(item.tags,13,fg).apply { photoTextShadow(s.photoVisible(),fg); setPadding(0,dp(9),0,0) })
+            if (item.tags.isNotEmpty()) content.addView(label(item.tags,13,fg).apply { photoTextShadow(s.backgroundShadow(bg,fg),fg); setPadding(0,dp(9),0,0) })
             if (!s.optBoolean("hide")) content.addView(label(if (item.folder) "Внутри · ${all.count { it.parent == item.id && it.state==NORMAL }}" else DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.changed)),12,fg).apply {
-                photoTextShadow(s.photoVisible(),fg); alpha = 0.72f; setPadding(0,dp(14),0,0)
+                photoTextShadow(s.backgroundShadow(bg,fg),fg); alpha = 0.72f; setPadding(0,dp(14),0,0)
             })
         }
     }
@@ -621,7 +616,7 @@ class Home : Desk() {
                 spot.addView(photo,-1,-2)
                 Photos.load(this,key,420) { photo.setImageBitmap(it) }
             }
-            spot.addView(label("",15,fg).apply { text=highlight(value); photoTextShadow(style.photoVisible(),fg); maxLines=style.optInt("lines",9); ellipsize=TextUtils.TruncateAt.END })
+            spot.addView(label("",15,fg).apply { text=highlight(value); photoTextShadow(style.backgroundShadow(style.optInt("bg",tints[card.color]),fg),fg); maxLines=style.optInt("lines",9); ellipsize=TextUtils.TruncateAt.END })
         }
     }
     private fun highlight(text: CharSequence): CharSequence {

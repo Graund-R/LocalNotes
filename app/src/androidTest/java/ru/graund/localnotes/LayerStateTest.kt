@@ -49,7 +49,7 @@ class LayerStateTest {
             assertEquals(key,config().getString("photo"));assertEquals(130,config().getInt("dim"))
             assertEquals(125,config().getInt("zoom"));assertEquals(before,pixel(config(),Color.GREEN))
             change(ContentValues().apply { put("photoOpacity",100) })
-            assertEquals(Color.BLUE,pixel(config(),Color.RED));assertFalse(config().has("dim"))
+            assertEquals(Color.BLUE,pixel(config(),Color.RED));assertFalse(config().has("dim"));assertEquals(Color.WHITE,config().getInt("fg"))
             assertEquals(Color.BLUE,pixel(config(),Color.GREEN))
             change(ContentValues().apply { put("photoOpacity",50) })
             val half=pixel(config(),Color.RED)

@@ -128,10 +128,11 @@ internal object Documents {
     fun styledPreview(body: String, marks: String): CharSequence {
         val out=SpannableStringBuilder(body.take(350))
         val entries=marks.marks()
-        for (obj in entries.filter { it.optString("k")=="ink" }) {
+        for (obj in entries.filter { it.optString("k") in listOf("ink","strike") }) {
             val a=obj.optInt("a").coerceIn(0,out.length)
             val b=obj.optInt("b").coerceIn(0,out.length)
-            if (a<b) out.setSpan(ForegroundColorSpan(obj.getInt("v")),a,b,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            val span=if (obj.optString("k")=="ink") ForegroundColorSpan(obj.getInt("v")) else StrikethroughSpan()
+            if (a<b) out.setSpan(span,a,b,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         for (obj in entries.sortedByDescending { it.optInt("a") }) {
             val pos=obj.optInt("a")

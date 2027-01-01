@@ -66,7 +66,7 @@ internal fun Context.gradientEditor(style: JSONObject, base: Int, title: String,
         heading.setBackgroundColor(band)
         heading.setTextColor(style.titleInk(band,inkColor))
         body.setTextColor(inkColor)
-        body.photoTextShadow(config.photoVisible(),inkColor)
+        body.photoTextShadow(config.backgroundShadow(colors[0],inkColor),inkColor)
         for (i in colors.indices) {
             chips[i].background=panel(colors[i],12)
             chips[i].text="#%06X".format(colors[i] and 0xffffff)

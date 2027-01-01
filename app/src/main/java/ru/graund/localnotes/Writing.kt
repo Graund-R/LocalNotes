@@ -41,6 +41,31 @@ internal class Writing(context: Context) : EditText(context) {
     /** Convert each selected paragraph, excluding the next paragraph when end lands at its start.
      * Edit only prefixes, from bottom to top, preserving all body spans and embedded objects.
      */
+    private data class RichState(val body: String,val marks: String,val a: Int,val b: Int)
+    private data class ListChange(val before: RichState,val after: RichState)
+    private val listChanges=ArrayDeque<ListChange>()
+    private fun richState()=RichState(text.toString(),Documents.encode(text),selectionStart,selectionEnd)
+    var listRestored: (() -> Unit)?=null
+    private fun RichState.sameContent() = body==text.toString() && marks.marks().map { it.toString() }.sorted()==Documents.encode(text).marks().map { it.toString() }.sorted()
+    private fun restoreRich(state: RichState) {
+        val decoded=Documents.decode(state.body,state.marks)
+        if (text.toString()!=state.body) {
+            // Some Android implementations do not coalesce separated edits into one undo operation.
+            // Replace from the checked snapshot instead of accepting a partially reverted document.
+            setText(decoded)
+        } else {
+            // Native undo records character strings, not rich spans. Restore exactly the saved spans
+            // without a second text mutation so the native undo/redo stack remains intact.
+            for(span in text.getSpans(0,length(),Any::class.java)) {
+                if (span is android.text.style.CharacterStyle || span is android.text.style.AlignmentSpan) text.removeSpan(span)
+            }
+            for(span in decoded.getSpans(0,decoded.length,Any::class.java))
+                text.setSpan(span,decoded.getSpanStart(span),decoded.getSpanEnd(span),decoded.getSpanFlags(span))
+        }
+        setSelection(state.a.coerceIn(0,length()),state.b.coerceIn(0,length()))
+        selectedPhoto=null
+        listRestored?.invoke()
+    }
     fun listSelection(kind: String,subitem: Boolean=false) {
         val from=minOf(selectionStart,selectionEnd).coerceIn(0,length())
         val to=maxOf(selectionStart,selectionEnd).coerceIn(from,length())
@@ -50,10 +75,22 @@ internal class Writing(context: Context) : EditText(context) {
         val starts=mutableListOf(first)
         for (i in first until last) if (text[i]=='\n') starts.add(i+1)
         data class Edit(val a: Int,val b: Int,val value: String)
+        fun numberAt(line:Int): Int? {
+            if(line<0 || line>=length()) return null
+            return itemPrefix.matchAt(text,line)?.groupValues?.get(2)?.takeIf { it.endsWith(".") }?.dropLast(1)?.toIntOrNull()
+        }
         val edits=starts.mapIndexedNotNull { n,line ->
             val stop=text.indexOf('\n',line).let { if (it<0) length() else it }
             val value=text.subSequence(line,stop).toString()
-            val old=itemPrefix.matchAt(value,0) ?: Regex("""([ \t]*)([☐☑•]|[0-9]{1,9}\.)([ \t]*)$""").matchEntire(value)
+            var old=itemPrefix.matchAt(value,0) ?: Regex("""([ \t]*)([☐☑•]|[0-9]{1,9}\.)([ \t]*)$""").matchEntire(value)
+            // A lone numeric prefix might be a year or literal number. Only consume it as
+            // a list marker when an adjacent numbered paragraph proves a sequence.
+            val numeric=old?.groupValues?.get(2)?.takeIf { it.endsWith(".") }?.dropLast(1)?.toIntOrNull()
+            if(numeric!=null) {
+                val previous=if(line>0) text.lastIndexOf('\n',line-2)+1 else -1
+                val next=if(stop<length()) stop+1 else -1
+                if(numberAt(previous)!=numeric-1 && numberAt(next)!=numeric+1) old=null
+            }
             val indent=old?.groupValues?.get(1) ?: value.takeWhile { it==' ' || it=='\t' }
             val prior=old?.groupValues?.get(2)
             val marker=when(kind) {
@@ -67,6 +104,7 @@ internal class Writing(context: Context) : EditText(context) {
             if (value.substring(0,prefixEnd)==desired) null else Edit(line,line+prefixEnd,desired)
         }
         if(edits.isEmpty()) return
+        val before=richState()
         beginBatchEdit()
         try {
             android.view.inputmethod.BaseInputConnection.removeComposingSpans(text)
@@ -74,6 +112,9 @@ internal class Writing(context: Context) : EditText(context) {
             val delta=edits.sumOf { it.value.length-(it.b-it.a) }
             setSelection(first,(last+delta).coerceIn(first,length()))
         } finally { endBatchEdit() }
+        listChanges.addLast(ListChange(before,richState()))
+        // Bound memory use for very long notes.
+        while(listChanges.size>8) listChanges.removeFirst()
     }
     override fun onKeyDown(keyCode: Int,event: KeyEvent): Boolean {
         if (keyCode==KeyEvent.KEYCODE_ENTER && event.hasNoModifiers() && continueList()) return true
@@ -104,6 +145,20 @@ internal class Writing(context: Context) : EditText(context) {
         setSelection(from+body.length)
     }
     override fun onTextContextMenuItem(id: Int): Boolean {
+        if(id==android.R.id.undo || id==android.R.id.redo) {
+            val undo=id==android.R.id.undo
+            val change=listChanges.lastOrNull { (if(undo) it.after else it.before).sameContent() }
+            if(change!=null) {
+                super.onTextContextMenuItem(id)
+                restoreRich(if(undo) change.before else change.after)
+                return true
+            }
+            if(listChanges.any { (if(undo) it.after else it.before).body==text.toString() }) {
+                context.notice("Оформление изменилось после списка. Отмена списка могла бы удалить новые изменения.")
+                return true
+            }
+        }
+
         if ((id==android.R.id.cut || id==android.R.id.copy) && hasSelection()) {
             val a = minOf(selectionStart,selectionEnd)
             val b = maxOf(selectionStart,selectionEnd)

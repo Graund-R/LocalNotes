@@ -81,6 +81,7 @@ class Editor : Desk() {
         typing.color=if (settings.contains("ink_$noteId")) settings.getInt("ink_$noteId",0) else null
         typing.automatic=settings.getBoolean("autoInk_$noteId",false)
         body.photoChanged={ edited() }
+        body.listRestored={ photos();edited() }
         body.photoOptions={ photoMenu(it) }
         count = label("",13,muted).apply { setPadding(dp(20),dp(6),dp(20),dp(8)) }
         root.addView(count)
@@ -243,7 +244,7 @@ class Editor : Desk() {
         }
         document.background=tile
         val fg=style.backgroundInk(bg,ink)
-        body.photoTextShadow(style.photoVisible(),fg)
+        body.photoTextShadow(style.backgroundShadow(bg,fg),fg)
         body.setTextColor(fg)
         body.setHintTextColor(fg and 0x00ffffff or 0x99000000.toInt())
         body.highlightColor=fg and 0x00ffffff or 0x55000000
