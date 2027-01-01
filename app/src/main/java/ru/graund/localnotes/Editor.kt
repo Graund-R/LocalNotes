@@ -192,6 +192,7 @@ class Editor : Desk() {
                 pendingImport?.let { pendingImport = null; importText(it) }
                 pendingBackground?.let { pendingBackground=null; loadBackground(it) }
                 pendingPhoto?.let { pendingPhoto=null; addPhoto(it) }
+                pendingTitlePhoto?.let { pendingTitlePhoto=null; loadTitlePhoto(it) }
             }
         }
     }
@@ -225,7 +226,11 @@ class Editor : Desk() {
                 edited()
             }
             updateInkButton()
-            focusAt(to)
+            // Keep the original selection so a second palette change applies to it too.
+            if (from<to) {
+                body.requestFocus()
+                body.setSelection(from.coerceIn(0,text.length),to.coerceIn(0,text.length))
+            } else focusAt(to)
         }
     }
     private fun paintStrip() {
@@ -247,6 +252,17 @@ class Editor : Desk() {
         val titleColor=style.titleInk(band,fg)
         heading.setTextColor(titleColor)
         heading.setHintTextColor(titleColor and 0x00ffffff or 0x99000000.toInt())
+        heading.setCompoundDrawables(null,null,null,null)
+        heading.compoundDrawablePadding=dp(8)
+        val iconKey=style.optString("titlePhoto")
+        if (iconKey.isNotEmpty()) Photos.load(this,iconKey,120) { bitmap ->
+            if (bitmap!=null && cardStyle.optString("titlePhoto")==iconKey) {
+                val badge=android.graphics.drawable.BitmapDrawable(resources,bitmap)
+                val scale=dp(36).toFloat()/maxOf(bitmap.width,bitmap.height)
+                badge.setBounds(0,0,(bitmap.width*scale).toInt().coerceAtLeast(1),(bitmap.height*scale).toInt().coerceAtLeast(1))
+                heading.setCompoundDrawables(badge,null,null,null)
+            }
+        }
         val photo=style.optString("photo")
         if (photo.isNotEmpty()) Photos.load(this,photo,1200) { bitmap ->
             if (bitmap!=null && document.background===tile) {
@@ -350,6 +366,10 @@ class Editor : Desk() {
             "История версий" to { history() }
         )
         actions["Цвет заголовка"]={ titleMenu(cardStyle,::changeBackground) }
+        actions["Картинка заголовка"]={
+            val options=if (cardStyle.has("titlePhoto")) listOf("Выбрать картинку","Убрать картинку") else listOf("Выбрать картинку")
+            choice("Картинка заголовка",options) { i -> if (i==0) imagePicker(5) else changeTitlePhoto(null) }
+        }
         if (body.hasCopy()) actions["Вставить из LocalNotes"] = { body.pasteCopy(); photos() }
         if (blockClip != null) actions["Вставить блок"] = { insert(clipCopy()) }
         if (loadedState==NORMAL) actions["Папка"]={
@@ -364,7 +384,7 @@ class Editor : Desk() {
         if (loadedState==NORMAL) actions["В архив"] = { sendTo(ARCHIVE) }
         if (loadedState==ARCHIVE) actions["Вернуть из архива"] = { sendTo(NORMAL) }
         actions["Удалить"] = { confirm("Переместить в корзину?","Заметку можно будет восстановить.","Удалить") { sendTo(TRASH) } }
-        commands("Заметка",actions,listOf("Цвет заголовка","Папка","Найти и заменить","Оглавление","История версий","В архив","Вернуть из архива","Удалить"))
+        commands("Заметка",actions,listOf("Цвет заголовка","Картинка заголовка","Папка","Найти и заменить","Оглавление","История версий","В архив","Вернуть из архива","Удалить"))
     }
     private var loadedState = NORMAL
     override fun reload() {
@@ -799,9 +819,23 @@ class Editor : Desk() {
             }) { notice("Текст сохранён без оформления и изображений") }
             3 -> if (ready) addPhoto(uri) else pendingPhoto=uri
             4 -> if (ready) loadBackground(uri) else pendingBackground=uri
+            5 -> if (ready) loadTitlePhoto(uri) else pendingTitlePhoto=uri
         }
     }
     private fun loadBackground(uri: Uri) = work({ copyPhoto(uri) }) { changeBackground(photoStyle(it)) }
+    private fun changeTitlePhoto(key: String?) {
+        if (revision==0L && intent.getStringExtra("id")==null) edited()
+        save()
+        mutate("Картинка заголовка изменена",{
+            patch(listOf(noteId)) { c -> android.content.ContentValues().apply {
+                val style=c.style.json()
+                if (key==null) style.remove("titlePhoto") else style.put("titlePhoto",key)
+                put("style",style.toString())
+            } }
+        })
+    }
+    private fun loadTitlePhoto(uri: Uri) = work({ copyPhoto(uri) }) { changeTitlePhoto(it) }
+    private var pendingTitlePhoto: Uri? = null
     private var pendingBackground: Uri? = null
     private var pendingPhoto: Uri? = null
 }

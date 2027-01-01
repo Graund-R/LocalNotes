@@ -342,6 +342,150 @@ class InteractionTest {
             }
         } finally { device.removeMonitor(monitor); file.delete() }
     }
+    @Test fun holdToSelectTwoNotesAndMoveTogether() {
+        val root=uid(); val target=uid(); val a=uid(); val b=uid()
+        val rootName="Группа "+root.take(6); val targetName="Цель "+target.take(6)
+        db.create(Note(root,rootName,"",0),"",true)
+        db.create(Note(target,targetName,"",0),root,true)
+        db.create(Note(a,"Первая "+a,"А",0),root)
+        db.create(Note(b,"Вторая "+b,"Б",0),root)
+        context.settings.edit().putString("folder",root).commit()
+        ActivityScenario.launch<Home>(Intent(context,Home::class.java)).use { screen ->
+            val p1=PointF(); val p2=PointF()
+            waitUntil("Не видны обе карточки") {
+                screen.onActivity { home ->
+                    val list=home.views().filterIsInstance<RecyclerView>().single()
+                    fun locate(id: String,point: PointF) {
+                        val v=(0 until list.childCount).map { list.getChildAt(it) }.firstOrNull { box ->
+                            box.tree().filterIsInstance<TextView>().any { it.text.toString().contains(id) }
+                        } ?: return
+                        val xy=IntArray(2); v.getLocationOnScreen(xy)
+                        point.set(xy[0]+v.width/2f,xy[1]+v.height/2f)
+                    }
+                    locate(a,p1); locate(b,p2)
+                }
+                p1.x>0 && p2.x>0
+            }
+            val now=SystemClock.uptimeMillis()
+            screenTap(now,MotionEvent.ACTION_DOWN,p1.x,p1.y)
+            SystemClock.sleep(ViewConfiguration.getLongPressTimeout()+200L)
+            screenTap(now,MotionEvent.ACTION_UP,p1.x,p1.y)
+            waitUntil("Удержание не включило выбор") {
+                var shown=false
+                screen.onActivity { shown=it.views().filterIsInstance<TextView>().any { v -> v.text.toString()=="Выбрано · 1" } }
+                shown
+            }
+            tap(p2)
+            waitUntil("Не выбраны две карточки") {
+                var shown=false
+                screen.onActivity { shown=it.views().filterIsInstance<TextView>().any { v -> v.text.toString()=="Выбрано · 2" } }
+                shown
+            }
+            screen.onActivity { it.click("Переместить выбранные в папку") }
+            pressSheet("$rootName / $targetName")
+            waitUntil("Обе заметки не перемещены") {
+                db.cards().filter { it.id==a || it.id==b }.all { it.parent==target }
+            }
+            assertEquals("А",db.read(a)!!.body); assertEquals("Б",db.read(b)!!.body)
+        }
+    }
+
+    @Test fun recolorOnGradientTwiceAndDisplayChecklistInk() {
+        val folder=uid(); val id=uid(); val name="Список "+id.take(6)
+        db.create(Note(folder,"Цветной список","",0),"",true)
+        db.create(Note(id,name,"☐ Чай\n☐ Хлеб",0),folder)
+        db.patch(listOf(id)) { ContentValues().apply {
+            put("style",org.json.JSONObject().put("bg",Color.WHITE).put("end",Color.LTGRAY).put("preview",2).toString())
+        } }
+        ActivityScenario.launch<Editor>(Intent(context,Editor::class.java).putExtra("id",id)).use { screen ->
+            idle()
+            screen.onActivity { it.body().setSelection(2,5); it.click("Цвет текста") }
+            pressSheet("#DE4438")
+            screen.onActivity {
+                assertEquals(2,it.body().selectionStart); assertEquals(5,it.body().selectionEnd)
+                it.click("Цвет текста")
+            }
+            pressSheet("#305BD8")
+            screen.onActivity {
+                val field=it.body(); val span=field.text.getSpans(2,5,android.text.style.ForegroundColorSpan::class.java).single()
+                assertEquals(Color.parseColor("#305BD8"),span.foregroundColor)
+                assertEquals(2,field.selectionStart); assertEquals(5,field.selectionEnd)
+            }
+        }
+        idle()
+        context.settings.edit().putString("folder",folder).remove("open").commit()
+        ActivityScenario.launch<Home>(Intent(context,Home::class.java)).use { screen ->
+            waitUntil("Цвет чек-листа не показан на карточке") {
+                var found=false
+                screen.onActivity { home ->
+                    val preview=home.views().filterIsInstance<TextView>().firstOrNull { it.text.toString()=="☐ Чай\n☐ Хлеб" }?.text as? android.text.Spanned
+                    found=preview?.getSpans(2,5,android.text.style.ForegroundColorSpan::class.java)?.any {
+                        it.foregroundColor==Color.parseColor("#305BD8")
+                    } == true
+                }
+                found
+            }
+        }
+    }
+
+    @Test fun titleImageFromGalleryPersistsWithoutChangingBackground() {
+        val folder=uid(); val id=uid(); val name="Ярлык "+id.take(6)
+        db.create(Note(folder,"Ярлыки","",0),"",true)
+        db.create(Note(id,name,"Текст",1),folder)
+        val file=File(context.cacheDir,uid()+".png")
+        val bitmap=Bitmap.createBitmap(96,96,Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.BLUE)
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
+        val result=Instrumentation.ActivityResult(Activity.RESULT_OK,Intent().setData(Uri.fromFile(file)))
+        val filter=IntentFilter(if (Build.VERSION.SDK_INT>=33) MediaStore.ACTION_PICK_IMAGES else Intent.ACTION_OPEN_DOCUMENT)
+        filter.addDataType("image/*"); filter.addCategory(Intent.CATEGORY_OPENABLE)
+        val monitor=device.addMonitor(filter,result,true)
+        try {
+            ActivityScenario.launch<Editor>(Intent(context,Editor::class.java).putExtra("id",id)).use { screen ->
+                idle(); screen.onActivity { it.click("Действия с заметкой") }
+                pressSheet("Картинка заголовка"); pressSheet("Выбрать картинку")
+                waitUntil("Ярлык не записан") { db.cards().first { it.id==id }.style.json().has("titlePhoto") }
+                val key=db.cards().first { it.id==id }.style.json().getString("titlePhoto")
+                assertFalse(db.cards().first { it.id==id }.style.json().has("photo"))
+                assertNotNull(context.bitmap(key,96)); file.delete()
+                screen.recreate()
+                waitUntil("Нет изображения рядом с названием") {
+                    var found=false
+                    screen.onActivity { editor ->
+                        found=editor.views().filterIsInstance<EditText>().single { it.hint=="Название" }.compoundDrawables[0]!=null
+                    }
+                    found
+                }
+            }
+            context.settings.edit().putString("folder",folder).remove("open").commit()
+            ActivityScenario.launch<Home>(Intent(context,Home::class.java)).use { screen ->
+                waitUntil("На карточке нет ярлыка") {
+                    var shown=false
+                    screen.onActivity { home ->
+                        shown=home.views().filterIsInstance<ImageView>().any { it.contentDescription=="Картинка заголовка · $name" && it.drawable!=null }
+                    }
+                    shown
+                }
+                screen.onActivity { it.click("Действия · $name") }
+                pressSheet("Картинка заголовка"); pressSheet("Убрать картинку")
+                waitUntil("Ярлык не удалён") { !db.cards().first { it.id==id }.style.json().has("titlePhoto") }
+                assertEquals("Текст",db.read(id)!!.body)
+                assertEquals(1,db.read(id)!!.color)
+            }
+        } finally { device.removeMonitor(monitor); file.delete() }
+    }
+
+    @Test fun previewInkSurvivesTagExpansionAndChecklistFiltering() {
+        val body="☐ "+OBJECT+" чай\nобычный\n☐ хлеб"
+        val marks=org.json.JSONArray().put(org.json.JSONObject().put("k","photo").put("name","Фото").put("a",2).put("b",3))
+            .put(org.json.JSONObject().put("k","ink").put("v",Color.RED).put("a",4).put("b",7)).toString()
+        val preview=Documents.checkLines(Documents.styledPreview(body,marks)) as android.text.Spanned
+        assertEquals("☐ ▧ Фото чай\n☐ хлеб",preview.toString())
+        val ink=preview.getSpans(0,preview.length,android.text.style.ForegroundColorSpan::class.java).single()
+        assertEquals(Color.RED,ink.foregroundColor)
+        assertEquals("чай",preview.subSequence(preview.getSpanStart(ink),preview.getSpanEnd(ink)).toString())
+    }
+
     @Test fun holdAndDragFromDefaultSort() {
         val folder=uid()
         db.create(Note(folder,"Каталог","",0),"",true)
