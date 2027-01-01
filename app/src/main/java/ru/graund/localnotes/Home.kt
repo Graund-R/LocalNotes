@@ -1,6 +1,8 @@
 package ru.graund.localnotes
 
 import android.content.ContentValues
+import android.content.ClipData
+import android.content.ClipDescription
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -28,6 +30,8 @@ class Home : Desk() {
     private lateinit var nav: Button
     private lateinit var menu: Button
     private lateinit var add: Button
+    private lateinit var moveSelected: Button
+    private var heldCard: String? = null
     private lateinit var list: RecyclerView
     private lateinit var layout: StaggeredGridLayoutManager
     private val tiles = Tiles()
@@ -41,6 +45,7 @@ class Home : Desk() {
     private var changedOrder = false
     private var needsRefresh = false
     private var photoTargets = listOf<String>()
+    private val previewCache=android.util.LruCache<String,CharSequence>(96)
     private val names = listOf("Заметки","Архив","Корзина","","Шаблоны")
     private val current get() = all.firstOrNull { it.id == folder }
     private val picked get() = all.filter { it.id in selected }
@@ -67,6 +72,11 @@ class Home : Desk() {
         heading.fill(title)
         menu = action("⋮","Меню") { if (selected.isEmpty()) settingsMenu() else operations() }
         menu.textSize = 25f
+        moveSelected = action("В папку","Переместить выбранные в папку") {
+            val ids = picked.map { it.id }
+            if (ids.isNotEmpty()) pickFolder(all,ids) { destination -> applyAction("Перемещено") { move(ids,destination) } }
+        }
+        heading.addView(moveSelected)
         heading.addView(menu)
         stack.addView(heading)
         query = EditText(this).apply {
@@ -228,6 +238,7 @@ class Home : Desk() {
     }
     private fun header() {
         nav.text = when { selected.isNotEmpty() -> "×"; folder.isNotEmpty() -> "‹"; else -> "☰" }
+        moveSelected.visibility = if (selected.isNotEmpty() && page==NORMAL) View.VISIBLE else View.GONE
         title.text = if (selected.isEmpty()) current?.title ?: names[page] else "Выбрано · ${selected.size}"
         query.hint = if (local) "Поиск в папке" else "Поиск по заметкам"
         add.visibility = if (page==NORMAL && selected.isEmpty()) View.VISIBLE else View.GONE
@@ -305,12 +316,17 @@ class Home : Desk() {
             super.onSelectedChanged(h,actionState)
             if (actionState==ItemTouchHelper.ACTION_STATE_DRAG && h!=null) {
                 dragging=true
+                heldCard=(rows.getOrNull(h.bindingAdapterPosition) as? Card)?.id
                 changedOrder=false
                 h.itemView.animate().scaleX(1.035f).scaleY(1.035f).setDuration(105).start()
             } else if (actionState==ItemTouchHelper.ACTION_STATE_IDLE && dragging) {
                 dragging=false
                 if (changedOrder) persistOrder()
-                else if (needsRefresh) reload()
+                else {
+                    heldCard?.let { id -> list.post { if (!isDestroyed && selected.isEmpty() && rows.any { it is Card && it.id==id }) select(id) } }
+                    if (needsRefresh) reload()
+                }
+                heldCard=null
                 needsRefresh=false
             }
         }
@@ -358,7 +374,7 @@ class Home : Desk() {
         override fun onBindViewHolder(holder: Holder,pos: Int) {
             val box = holder.box
             box.removeAllViews(); box.background = null; box.tag = null; box.clipToOutline=false
-            box.setOnClickListener(null); box.setOnLongClickListener(null)
+            box.setOnClickListener(null); box.setOnLongClickListener(null); box.setOnDragListener(null)
             box.isClickable = false; box.isLongClickable = false
             val item = rows[pos]
             box.animate().cancel()
@@ -387,9 +403,21 @@ class Home : Desk() {
                     else -> open(item.id)
                 }
             }
-            if (page!=NORMAL || selected.isNotEmpty()) box.setOnLongClickListener { select(item.id); true }
+            if (page!=NORMAL) box.setOnLongClickListener { select(item.id); true }
+            else if (selected.isNotEmpty()) box.setOnLongClickListener {
+                if (item.id !in selected) select(item.id)
+                else {
+                    val group = picked.map { it.id }
+                    if (group.isNotEmpty()) {
+                        val clip=ClipData(ClipDescription("Заметки",arrayOf("application/vnd.localnotes.selection")),ClipData.Item("selection"))
+                        box.startDragAndDrop(clip,View.DragShadowBuilder(box),group,0)
+                    }
+                }
+                true
+            }
             if (item.folder) {
                 bindFolder(box,item)
+                bindFolderDrop(box,item)
                 return
             }
             val pad = dp(if (density > 2) 10 else 16)
@@ -410,6 +438,16 @@ class Home : Desk() {
             val top = row().apply {
                 setBackgroundColor(band)
                 setPadding(pad,dp(7),dp(5),dp(7))
+            }
+            val iconKey=s.optString("titlePhoto")
+            if (iconKey.isNotEmpty()) {
+                val icon=ImageView(this).apply {
+                    contentDescription="Картинка заголовка · ${item.title}"
+                    scaleType=ImageView.ScaleType.CENTER_CROP
+                    background=panel(band,6); clipToOutline=true
+                }
+                top.addView(icon,LinearLayout.LayoutParams(dp(32),dp(32)).apply { marginEnd=dp(8) })
+                Photos.load(this,iconKey,96) { bitmap -> if (bitmap!=null) icon.setImageBitmap(bitmap) }
             }
             val prefix = s.optString("icon","")
             top.fill(label("",if (density>2) 17 else 21,titleColor).apply {
@@ -432,10 +470,28 @@ class Home : Desk() {
                     4 -> s.optString("excerpt")
                     else -> item.preview.trim()
                 }
-                if (text.isNotBlank()) content.addView(label("",15,fg).apply {
-                    this.text = highlight(text); maxLines = s.optInt("lines",if (density==1) 4 else 9)
-                    ellipsize = TextUtils.TruncateAt.END; setPadding(0,dp(9),0,0)
-                })
+                if (text.isNotBlank()) {
+                    val previewText=label("",15,fg).apply {
+                        this.text = highlight(text); maxLines = s.optInt("lines",if (density==1) 4 else 9)
+                        ellipsize = TextUtils.TruncateAt.END; setPadding(0,dp(9),0,0)
+                    }
+                    content.addView(previewText)
+                    if (preview==0 || preview==2) {
+                        val cacheKey="${item.id}:${item.changed}"
+                        fun displayPreview(styled: CharSequence) {
+                            if (content.parent===box && previewText.parent===content) {
+                                val value=if (preview==2) Documents.checkLines(styled) else styled.trim()
+                                previewText.text=highlight(value)
+                            }
+                        }
+                        val cached=previewCache.get(cacheKey)
+                        if (cached!=null) displayPreview(cached)
+                        else work({ store.readStyledPreview(item.id) }) { styled ->
+                            previewCache.put(cacheKey,styled)
+                            displayPreview(styled)
+                        }
+                    }
+                }
                 if (checks.isNotEmpty() && preview!=1 && preview!=3 && selected.isEmpty() && page==NORMAL) {
                     val next = checks.indexOfFirst { '☐' in it }
                     content.addView(action(if (next<0) "☑ Все" else "☐ Отметить","Отметить пункт") {
@@ -447,6 +503,33 @@ class Home : Desk() {
             if (!s.optBoolean("hide")) content.addView(label(if (item.folder) "Внутри · ${all.count { it.parent == item.id && it.state==NORMAL }}" else DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.changed)),12,fg).apply {
                 alpha = 0.72f; setPadding(0,dp(14),0,0)
             })
+        }
+    }
+    private fun bindFolderDrop(box: LinearLayout,folderCard: Card) {
+        fun appearance(over: Boolean) {
+            box.background=panel(surface,13).apply {
+                if (over || folderCard.id in selected) setStroke(dp(if (over) 3 else 2),pine)
+            }
+        }
+        box.setOnDragListener { _,event ->
+            @Suppress("UNCHECKED_CAST")
+            val group=event.localState as? List<String>
+            when (event.action) {
+                DragEvent.ACTION_DRAG_STARTED -> event.clipDescription?.hasMimeType("application/vnd.localnotes.selection")==true &&
+                    !group.isNullOrEmpty() && folderCard.state==NORMAL &&
+                    folderCard.id !in descendants(all,group) && availableParent(folderCard.id,all.associateBy { it.id })
+                DragEvent.ACTION_DRAG_ENTERED -> { appearance(true); true }
+                DragEvent.ACTION_DRAG_EXITED,DragEvent.ACTION_DRAG_ENDED -> { appearance(false); true }
+                DragEvent.ACTION_DRAG_LOCATION -> true
+                DragEvent.ACTION_DROP -> {
+                    appearance(false)
+                    if (group.isNullOrEmpty()) false else {
+                        applyAction("Перемещено") { move(group,folderCard.id) }
+                        true
+                    }
+                }
+                else -> false
+            }
         }
     }
     private fun cardMenu(item: Card,fg: Int): View {
@@ -499,15 +582,17 @@ class Home : Desk() {
             val note = requireNotNull(store.read(card.id))
             val marks = note.marks.marks()
             val element = marks.firstOrNull { it.optString("id")==style.optString("source") && it.optString("k")==style.optString("kind") }
-            if (element==null) "" to Documents.preview(note)
+            if (element==null) "" to Documents.styledPreview(note.body,note.marks)
             else if (element.optString("k")=="photo") element.optString("file") to element.optString("name")
             else {
                 val content = if (element.optBoolean("open")) {
                     val end = marks.firstOrNull { it.optString("k")=="end" && it.optString("id")==element.optString("id") }
-                    val start = element.getInt("b")
-                    note.body.substring(start,(end?.optInt("a") ?: start).coerceAtLeast(start))
-                } else element.optString("body")
-                "" to (element.optString("name")+"\n"+content.take(350).replace(OBJECT,""))
+                    val start = element.getInt("b").coerceIn(0,note.body.length)
+                    val stop = (end?.optInt("a") ?: start).coerceIn(start,note.body.length)
+                    val piece=SpannableStringBuilder(Documents.decode(note.body,note.marks),start,stop)
+                    Documents.styledPreview(piece.toString(),Documents.encode(piece))
+                } else Documents.styledPreview(element.optString("body"),element.optString("marks"))
+                "" to SpannableStringBuilder(element.optString("name")+"\n").append(content)
             }
         }) { (key,value) ->
             if (spot.parent!==box) return@work
@@ -516,17 +601,18 @@ class Home : Desk() {
                 spot.addView(photo,-1,-2)
                 Photos.load(this,key,420) { photo.setImageBitmap(it) }
             }
-            spot.addView(label(value,15,fg).apply { maxLines=style.optInt("lines",9); ellipsize=TextUtils.TruncateAt.END })
+            spot.addView(label("",15,fg).apply { text=highlight(value); maxLines=style.optInt("lines",9); ellipsize=TextUtils.TruncateAt.END })
         }
     }
-    private fun highlight(text: String): CharSequence {
+    private fun highlight(text: CharSequence): CharSequence {
         val term = query.text.toString().trim()
         if (term.isEmpty()) return text
         val out = SpannableString(text)
-        var i = text.indexOf(term,ignoreCase=true)
+        val plain=text.toString()
+        var i = plain.indexOf(term,ignoreCase=true)
         while (i>=0) {
             out.setSpan(BackgroundColorSpan(0x779E9224),i,i+term.length,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            i = text.indexOf(term,i+term.length,true)
+            i = plain.indexOf(term,i+term.length,true)
         }
         return out
     }
@@ -575,6 +661,13 @@ class Home : Desk() {
                 backgroundMenu(example.style.json(),tints[example.color],example.title,example.preview.take(240),{ values -> applyBackground(ids,values) },
                     { photoTargets=ids; imagePicker(21) }, { customize(ids,cards.first()) })
             }
+            if (cards.none { it.folder }) actions["Картинка заголовка"]={
+                val options=if (cards.any { it.style.json().has("titlePhoto") }) listOf("Выбрать картинку","Убрать картинку") else listOf("Выбрать картинку")
+                choice("Картинка заголовка",options) { i ->
+                    if (i==0) { photoTargets=ids; imagePicker(22) }
+                    else style(ids) { remove("titlePhoto") }
+                }
+            }
             if (cards.none { it.folder }) actions["Цвет заголовка"]={
                 titleMenu(cards.first().style.json()) { values -> applyBackground(ids,values) }
             }
@@ -615,7 +708,7 @@ class Home : Desk() {
         val common=when {
             page==TRASH -> listOf("Восстановить","Удалить навсегда","Выделить")
             one?.folder==true -> listOf("Добавить заметки","Переименовать","Цвет папки","В папку","Вынуть из папки","Выделить","Удалить")
-            else -> listOf("В папку","Вынуть из папки","Фон карточки","Цвет заголовка","Выделить","В архив","Вернуть в заметки","Удалить")
+            else -> listOf("В папку","Вынуть из папки","Фон карточки","Цвет заголовка","Картинка заголовка","Выделить","В архив","Вернуть в заметки","Удалить")
         }
         commands(one?.title?.ifBlank { "Без названия" } ?: "Выбрано · ${ids.size}",actions,common)
     }
@@ -705,6 +798,10 @@ class Home : Desk() {
             21 -> {
                 val ids = photoTargets
                 work({ copyPhoto(uri) }) { key -> applyBackground(ids,photoStyle(key)) }
+            }
+            22 -> {
+                val ids = photoTargets
+                work({ copyPhoto(uri) }) { key -> style(ids) { put("titlePhoto",key) } }
             }
             30,32 -> work({ Backup.export(this,store,uri,code==32) }) { notice("Файл сохранён") }
             31 -> confirm("Восстановить копию?","Текущая база и настройки будут заменены данными из файла.","Восстановить") {

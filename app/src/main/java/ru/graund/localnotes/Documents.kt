@@ -123,6 +123,43 @@ internal object Documents {
         if (note.marks.contains("\"photo\"")) add("photo")
         if (note.body.contains('☐') || note.body.contains('☑')) add("check")
     }.joinToString(",")
+    // A card shows only the first 350 characters. Transfer ink spans before
+    // replacing embedded object markers, so formatting follows the visible text.
+    fun styledPreview(body: String, marks: String): CharSequence {
+        val out=SpannableStringBuilder(body.take(350))
+        val entries=marks.marks()
+        for (obj in entries.filter { it.optString("k")=="ink" }) {
+            val a=obj.optInt("a").coerceIn(0,out.length)
+            val b=obj.optInt("b").coerceIn(0,out.length)
+            if (a<b) out.setSpan(ForegroundColorSpan(obj.getInt("v")),a,b,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        for (obj in entries.sortedByDescending { it.optInt("a") }) {
+            val pos=obj.optInt("a")
+            if (pos !in out.indices || out[pos]!='\uFFFC') continue
+            val label=when (obj.optString("k")) {
+                "block" -> "▸ "+obj.optString("name")
+                "photo" -> "▧ "+obj.optString("name")
+                "end" -> ""
+                else -> continue
+            }
+            out.replace(pos,pos+1,label)
+        }
+        return SpannableString(out.subSequence(0,minOf(out.length,350)))
+    }
+    fun checkLines(text: CharSequence): CharSequence {
+        val out=SpannableStringBuilder()
+        var start=0
+        while (start<text.length) {
+            val end=text.indexOf('\n',start).let { if (it<0) text.length else it }
+            val line=text.subSequence(start,end)
+            if (line.trimStart().let { it.startsWith("☐") || it.startsWith("☑") }) {
+                if (out.isNotEmpty()) out.append('\n')
+                out.append(text,start,end)
+            }
+            start=end+1
+        }
+        return out
+    }
     fun preview(note: Note): String {
         if (note.marks.isEmpty()) return note.body.take(350)
         val out = StringBuilder(note.body.take(350))

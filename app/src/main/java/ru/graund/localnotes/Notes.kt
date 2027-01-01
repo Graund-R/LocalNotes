@@ -69,6 +69,13 @@ internal class Notes(context: Context, dbName: String = "localnotes.db") : SQLit
     }
 
     private fun parts(id: String, table: String = "chunks") = readableDatabase.rawQuery("SELECT text FROM $table WHERE note=? ORDER BY pos", arrayOf(id))
+    fun readStyledPreview(id: String): CharSequence {
+        val body=readableDatabase.rawQuery("SELECT text FROM chunks WHERE note=? ORDER BY pos LIMIT 1",arrayOf(id)).use {
+            if (it.moveToFirst()) it.getString(0) else ""
+        }
+        val marks=buildString { parts(id,"marks").use { while (it.moveToNext()) append(it.getString(0)) } }
+        return Documents.styledPreview(body,marks)
+    }
     fun read(id: String): Note? {
         return readableDatabase.rawQuery("SELECT title,color FROM notes WHERE id=?", arrayOf(id)).use { meta ->
             if (!meta.moveToFirst()) return null
