@@ -26,6 +26,10 @@ class Home : Desk() {
     private var rows = mutableListOf<Any>()
     private val selected = linkedSetOf<String>()
     private lateinit var query: EditText
+    private lateinit var backupStatus: TextView
+    private val backupListener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,_ ->
+        if (::backupStatus.isInitialized) backupStatus.text=ExternalBackups.status(this)
+    }
     private lateinit var title: TextView
     private lateinit var nav: Button
     private lateinit var menu: Button
@@ -88,6 +92,12 @@ class Home : Desk() {
         search.addView(query,LinearLayout.LayoutParams(0,dp(46),1f))
         search.addView(action("Фильтр") { filters() })
         stack.addView(search,LinearLayout.LayoutParams(-1,-2).apply { setMargins(dp(6),dp(8),0,dp(6)) })
+        backupStatus=label(ExternalBackups.status(this),12,muted).apply {
+            contentDescription="Состояние внешних резервных копий"
+            background=panel(surface,10);setPadding(dp(10),dp(6),dp(10),dp(6)); maxLines=4
+            setOnClickListener { backupMenu() }
+        }
+        stack.addView(backupStatus,LinearLayout.LayoutParams(-1,-2).apply { setMargins(dp(5),0,dp(5),dp(5)) })
         layout = StaggeredGridLayoutManager(density,RecyclerView.VERTICAL)
         list = RecyclerView(this).apply {
             layoutManager = layout
@@ -122,8 +132,16 @@ class Home : Desk() {
         startActivity(Intent(this,Editor::class.java).putExtra("id",id).putExtra("parent",folder)
             .putExtra("find",query.text.toString().trim()))
     }
+    override fun onStart() {
+        super.onStart();ExternalBackups.prefs(this).registerOnSharedPreferenceChangeListener(backupListener)
+    }
+    override fun onStop() {
+        ExternalBackups.prefs(this).unregisterOnSharedPreferenceChangeListener(backupListener);super.onStop()
+    }
     override fun onResume() {
         super.onResume()
+        backupStatus.text=ExternalBackups.status(this)
+        ExternalBackups.resume(this)
         sort = settings.getInt("sort",sort)
         density = settings.getInt("density",density)
         layout.spanCount = density
@@ -782,12 +800,54 @@ class Home : Desk() {
         }
     }
     private fun backupMenu() {
-        choice("Перенос данных",listOf("Сохранить резервную копию","Восстановить из копии","Экспортировать все заметки в TXT","Импортировать TXT или Markdown")) { i ->
-            val output = i==0 || i==2
-            val intent = Intent(if (output) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            intent.type = if (i==3) "*/*" else "application/zip"
-            if (output) intent.putExtra(Intent.EXTRA_TITLE,if (i==0) "LocalNotes-backup.zip" else "LocalNotes-text.zip")
-            startActivityForResult(intent,30+i)
+        sheet("Резервные копии") { dialog ->
+            addView(context.label(ExternalBackups.status(context),15,context.ink).apply { setPadding(context.dp(12),0,context.dp(12),context.dp(8)) })
+            addView(context.label("ZIP не зашифрован и содержит заметки, настройки и фото. Выберите приватную локальную папку (например Documents/LocalNotes), не папку самого приложения. Файл останется после его удаления. Для автокопий хранятся до 8 последних созданных приложением снимков; ручные копии не удаляются.",13,context.muted).apply { setPadding(context.dp(12),0,context.dp(12),context.dp(6)) })
+            option("Выбрать внешнюю папку",dialog) {
+                val intent=Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+                try { startActivityForResult(intent,34) } catch (_: android.content.ActivityNotFoundException) { notice("На устройстве нет выбора внешней папки") }
+            }
+            if (ExternalBackups.tree(context)!=null) {
+                option("Записать копию сейчас",dialog) {
+                    work({ requireNotNull(ExternalBackups.write(this@Home,store,false)) }) { copy ->
+                        notice("ZIP записан и проверен: ${copy.document.name} · ${copy.size} Б · ${ExternalBackups.date(copy.time)} · ${copy.location}")
+                    }
+                }
+                option(if (ExternalBackups.auto(context)) "Выключить автокопии" else "Включить автокопии",dialog) {
+                    val enable=!ExternalBackups.auto(this@Home)
+                    fun change()=work({ ExternalBackups.enable(this@Home,enable) }) {
+                        notice(if (enable) "Автокопии включены; первый снимок поставлен в очередь" else "Автокопии выключены; прежние ZIP сохранены")
+                    }
+                    if (enable) confirm("Включить внешние автокопии?","Локальный незашифрованный ZIP будет записываться после изменений в выбранную папку. Нужно дождаться проверенного файла перед удалением приложения.","Включить",::change) else change()
+                }
+                option("Проверить и восстановить из внешней папки",dialog) {
+                    work({ ExternalBackups.destination(this@Home).list() }) { files ->
+                        if (files.isEmpty()) notice("В этой папке пока нет внешних ZIP LocalNotes")
+                        else choice("Внешние копии",files.map { it.name+if(it.size>=0) " · ${it.size} Б" else "" }) { i ->
+                            val f=files[i];inspectAndRestore(android.net.Uri.parse(f.uri),f.name)
+                        }
+                    }
+                }
+            }
+            option("Сохранить резервную копию (выбрать ZIP)",dialog) { pickBackup(30) }
+            option("Восстановить из копии",dialog) { pickBackup(31) }
+            option("Экспортировать все заметки в TXT",dialog) { pickBackup(32) }
+            option("Импортировать TXT или Markdown",dialog) { pickBackup(33) }
+        }
+    }
+    private fun pickBackup(code: Int) {
+        val output=code==30 || code==32
+        val intent=Intent(if (output) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+        intent.type=if (code==33) "*/*" else "application/zip"
+        if (output) intent.putExtra(Intent.EXTRA_TITLE,if(code==30) "LocalNotes-backup.zip" else "LocalNotes-text.zip")
+        startActivityForResult(intent,code)
+    }
+    private fun inspectAndRestore(uri: android.net.Uri,name: String) {
+        work({ Backup.inspect(this,uri) }) { info ->
+            confirm("ZIP проверен: $name","Формат читается; записей: ${info.notes}, фото: ${info.photos}. Восстановление заменит текущую базу и настройки. Ошибка импорта не должна менять текущие записи.","Восстановить") {
+                mutate("Копия восстановлена",{ Backup.restore(this@Home,this,uri) }) { navigate(""); recreate() }
+            }
         }
     }
     @Deprecated("Android result") override fun onActivityResult(code: Int,result: Int,data: Intent?) {
@@ -804,8 +864,10 @@ class Home : Desk() {
                 work({ copyPhoto(uri) }) { key -> style(ids) { put("titlePhoto",key) } }
             }
             30,32 -> work({ Backup.export(this,store,uri,code==32) }) { notice("Файл сохранён") }
-            31 -> confirm("Восстановить копию?","Текущая база и настройки будут заменены данными из файла.","Восстановить") {
-                mutate("Копия восстановлена",{ Backup.restore(this@Home,this,uri) }) { navigate(""); recreate() }
+            31 -> inspectAndRestore(uri,"выбранная копия")
+            34 -> work({ ExternalBackups.choose(this,uri,data?.flags ?: 0) }) {
+                backupStatus.text=ExternalBackups.status(this)
+                notice("Внешняя папка выбрана. Запишите копию сейчас или отдельно включите автокопии.")
             }
             33 -> {
                 val dest = folder

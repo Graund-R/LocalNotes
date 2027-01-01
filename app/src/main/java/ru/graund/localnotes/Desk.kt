@@ -119,14 +119,14 @@ abstract class Desk : Activity() {
     internal fun mutate(label: String, task: Notes.() -> (() -> Unit), after: () -> Unit = { reload() }) {
         val db = store
         Notes.io.execute {
-            val result = runCatching { db.task() }
+            val result = runCatching { db.task().also { ExternalBackups.changed(applicationContext) } }
             runOnUiThread {
                 result.onFailure { applicationContext.notice(it.message ?: "Не удалось изменить заметки") }
                 result.onSuccess { undo ->
                     if (label=="Копия восстановлена") Changes.clear()
                     Changes.push(label) {
                         Notes.io.execute {
-                            val reverted = runCatching(undo)
+                            val reverted = runCatching { undo(); ExternalBackups.changed(applicationContext) }
                             runOnUiThread {
                                 if (reverted.isFailure) applicationContext.notice("Не удалось отменить изменение")
                                 Changes.active?.reload()
