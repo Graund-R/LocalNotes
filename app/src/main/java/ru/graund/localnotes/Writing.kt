@@ -43,7 +43,10 @@ internal class Writing(context: Context) : EditText(context) {
      */
     private data class RichState(val body: String,val marks: String,val a: Int,val b: Int)
     private data class ListChange(val before: RichState,val after: RichState)
-    private val listChanges=ArrayDeque<ListChange>()
+    private val listChanges=ArrayList<ListChange>()
+    // Index separates applied changes from redo changes, including repeated identical states.
+    private var listCursor=0
+    private var listFloor: RichState?=null
     private fun richState()=RichState(text.toString(),Documents.encode(text),selectionStart,selectionEnd)
     var listRestored: (() -> Unit)?=null
     private fun RichState.sameContent() = body==text.toString() && marks.marks().map { it.toString() }.sorted()==Documents.encode(text).marks().map { it.toString() }.sorted()
@@ -112,9 +115,17 @@ internal class Writing(context: Context) : EditText(context) {
             val delta=edits.sumOf { it.value.length-(it.b-it.a) }
             setSelection(first,(last+delta).coerceIn(first,length()))
         } finally { endBatchEdit() }
-        listChanges.addLast(ListChange(before,richState()))
-        // Bound memory use for very long notes.
-        while(listChanges.size>8) listChanges.removeFirst()
+        // An edit after undo creates a new history branch; old redo states are no longer reachable.
+        while(listChanges.size>listCursor) listChanges.removeAt(listChanges.lastIndex)
+        listChanges.add(ListChange(before,richState()))
+        listCursor=listChanges.size
+        // Preserve more than typical native undo depth; bound memory for very long documents.
+        // At an evicted boundary, never fall back to a plain native undo that could drop marks.
+        while(listChanges.size>1 && (listChanges.size>64 ||
+                listChanges.sumOf { it.before.body.length.toLong()+it.before.marks.length+it.after.body.length+it.after.marks.length }>8_000_000L)) {
+            listFloor=listChanges.removeAt(0).after
+            listCursor--
+        }
     }
     override fun onKeyDown(keyCode: Int,event: KeyEvent): Boolean {
         if (keyCode==KeyEvent.KEYCODE_ENTER && event.hasNoModifiers() && continueList()) return true
@@ -147,14 +158,20 @@ internal class Writing(context: Context) : EditText(context) {
     override fun onTextContextMenuItem(id: Int): Boolean {
         if(id==android.R.id.undo || id==android.R.id.redo) {
             val undo=id==android.R.id.undo
-            val change=listChanges.lastOrNull { (if(undo) it.after else it.before).sameContent() }
-            if(change!=null) {
+            val change=listChanges.getOrNull(if(undo) listCursor-1 else listCursor)
+            val expected=change?.let { if(undo) it.after else it.before }
+            if(change!=null && expected?.sameContent()==true) {
                 super.onTextContextMenuItem(id)
                 restoreRich(if(undo) change.before else change.after)
+                listCursor+=if(undo) -1 else 1
                 return true
             }
-            if(listChanges.any { (if(undo) it.after else it.before).body==text.toString() }) {
+            if(expected?.body==text.toString()) {
                 context.notice("Оформление изменилось после списка. Отмена списка могла бы удалить новые изменения.")
+                return true
+            }
+            if(undo && listCursor==0 && listFloor!=null) {
+                context.notice("Достигнута граница безопасной истории списков.")
                 return true
             }
         }

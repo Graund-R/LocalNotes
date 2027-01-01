@@ -596,6 +596,36 @@ class InteractionTest {
             } finally { temp.close();context.deleteDatabase(tempName);zip.delete() }
         } finally { file.delete() }
     }
+    @Test fun repeatedListUndoRedoRetainsChronologicalHistoryBeyondEight() {
+        val id=uid()
+        ActivityScenario.launch<Editor>(Intent(context,Editor::class.java).putExtra("id",id)).use { screen ->
+            idle()
+            screen.onActivity { editor ->
+                val field=editor.body()
+                field.setText("Альфа "+OBJECT+"\nБета")
+                val pos=field.text.indexOf(OBJECT)
+                field.text.setSpan(Tag(org.json.JSONObject().put("k","block").put("id",uid()).put("name","Объект").put("body","Содержимое").put("marks","")),pos,pos+1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                field.text.setSpan(android.text.style.ForegroundColorSpan(Color.RED),0,5,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                fun marks()=Documents.encode(field.text).marks().map { it.toString() }.sorted()
+                val states=mutableListOf(field.text.toString() to marks())
+                repeat(12) { i ->
+                    field.setSelection(0,field.length())
+                    field.listSelection(if(i%2==0) "check" else "bullet")
+                    states.add(field.text.toString() to marks())
+                }
+                for(i in 11 downTo 0) {
+                    assertTrue(field.onTextContextMenuItem(android.R.id.undo))
+                    assertEquals("Undo $i",states[i].first,field.text.toString())
+                    assertEquals("Undo marks $i",states[i].second,marks())
+                }
+                for(i in 1..12) {
+                    assertTrue(field.onTextContextMenuItem(android.R.id.redo))
+                    assertEquals("Redo $i",states[i].first,field.text.toString())
+                    assertEquals("Redo marks $i",states[i].second,marks())
+                }
+            }
+        }
+    }
     @Test fun titleImageFromGalleryPersistsWithoutChangingBackground() {
         val folder=uid(); val id=uid(); val name="Ярлык "+id.take(6)
         db.create(Note(folder,"Ярлыки","",0),"",true)
