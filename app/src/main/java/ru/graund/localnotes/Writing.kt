@@ -47,6 +47,19 @@ internal class Writing(context: Context) : EditText(context) {
     // Index separates applied changes from redo changes, including repeated identical states.
     private var listCursor=0
     private var listFloor: RichState?=null
+    private var richMutation=false
+    private fun discardListRedo() {
+        while(listChanges.size>listCursor) listChanges.removeAt(listChanges.lastIndex)
+    }
+    init {
+        addTextChangedListener(object: android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int) {}
+            override fun onTextChanged(s: CharSequence?,start: Int,before: Int,count: Int) {
+                if(!richMutation && (before>0 || count>0)) discardListRedo()
+            }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+    }
     private fun richState()=RichState(text.toString(),Documents.encode(text),selectionStart,selectionEnd)
     var listRestored: (() -> Unit)?=null
     private fun RichState.sameContent() = body==text.toString() && marks.marks().map { it.toString() }.sorted()==Documents.encode(text).marks().map { it.toString() }.sorted()
@@ -108,15 +121,16 @@ internal class Writing(context: Context) : EditText(context) {
         }
         if(edits.isEmpty()) return
         val before=richState()
+        richMutation=true
         beginBatchEdit()
         try {
             android.view.inputmethod.BaseInputConnection.removeComposingSpans(text)
             for(e in edits.asReversed()) text.replace(e.a,e.b,e.value)
             val delta=edits.sumOf { it.value.length-(it.b-it.a) }
             setSelection(first,(last+delta).coerceIn(first,length()))
-        } finally { endBatchEdit() }
+        } finally { endBatchEdit();richMutation=false }
         // An edit after undo creates a new history branch; old redo states are no longer reachable.
-        while(listChanges.size>listCursor) listChanges.removeAt(listChanges.lastIndex)
+        discardListRedo()
         listChanges.add(ListChange(before,richState()))
         listCursor=listChanges.size
         // Preserve more than typical native undo depth; bound memory for very long documents.
@@ -161,9 +175,12 @@ internal class Writing(context: Context) : EditText(context) {
             val change=listChanges.getOrNull(if(undo) listCursor-1 else listCursor)
             val expected=change?.let { if(undo) it.after else it.before }
             if(change!=null && expected?.sameContent()==true) {
-                super.onTextContextMenuItem(id)
-                restoreRich(if(undo) change.before else change.after)
-                listCursor+=if(undo) -1 else 1
+                richMutation=true
+                try {
+                    super.onTextContextMenuItem(id)
+                    restoreRich(if(undo) change.before else change.after)
+                    listCursor+=if(undo) -1 else 1
+                } finally { richMutation=false }
                 return true
             }
             if(expected?.body==text.toString()) {
@@ -186,6 +203,10 @@ internal class Writing(context: Context) : EditText(context) {
                 context.notice("Скопировано в LocalNotes. Вставка доступна в меню заметки.")
                 return true
             }
+        }
+        if(id==android.R.id.undo || id==android.R.id.redo) {
+            richMutation=true
+            try { return super.onTextContextMenuItem(id) } finally { richMutation=false }
         }
         return super.onTextContextMenuItem(id)
     }

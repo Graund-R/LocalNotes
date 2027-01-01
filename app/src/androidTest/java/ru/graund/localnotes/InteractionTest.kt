@@ -623,6 +623,14 @@ class InteractionTest {
                     assertEquals("Redo $i",states[i].first,field.text.toString())
                     assertEquals("Redo marks $i",states[i].second,marks())
                 }
+                // Normal typing after Undo must invalidate the rich redo branch, even if the
+                // user immediately deletes that character and returns to identical content.
+                assertTrue(field.onTextContextMenuItem(android.R.id.undo))
+                val before=field.text.toString();val beforeMarks=marks()
+                field.text.append("я");field.text.delete(field.length()-1,field.length())
+                field.onTextContextMenuItem(android.R.id.redo)
+                assertEquals(before,field.text.toString());assertEquals(beforeMarks,marks())
+
             }
         }
     }
