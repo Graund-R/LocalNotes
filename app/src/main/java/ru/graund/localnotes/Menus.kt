@@ -133,12 +133,18 @@ internal fun Context.backgroundMenu(style: JSONObject, base: Int, title: String,
             })
         }
         addView(colors,LinearLayout.LayoutParams(-1,-2).apply { setMargins(0,context.dp(8),0,context.dp(10)) })
+        addView(context.label("Цвет и фото — независимые слои",14,context.muted))
         option("Фото из галереи",dialog,photo)
+        if (style.optString("photo").isNotBlank()) {
+            option("Прозрачность фото",dialog) { opacityEditor(style,base,title,sample,onStyle) }
+            option("Убрать фото",dialog) { onStyle(ContentValues().apply { putNull("photo") }) }
+        }
         option("Градиент",dialog) {
             gradientEditor(style,base,title,sample) { start,end ->
                 onStyle(ContentValues().apply { put("bg",start); put("end",end) })
             }
         }
+        option("Сбросить цвет фона",dialog) { onStyle(ContentValues().apply { put("color",0) }) }
         option("Цвет заголовка",dialog) { titleMenu(style,onStyle) }
         swatches(extraPaper) { color ->
             dialog.dismiss()
@@ -146,7 +152,6 @@ internal fun Context.backgroundMenu(style: JSONObject, base: Int, title: String,
         }
         option("Свой цвет",dialog) { palette { color -> onStyle(ContentValues().apply { put("bg",color) }) } }
         if (more!=null) option("Настроить карточку  ›",dialog,more)
-        option("Сбросить фон",dialog) { onStyle(ContentValues().apply { put("color",0) }) }
     }
 }
 
@@ -165,21 +170,102 @@ internal fun Card.backgroundValues(input: ContentValues): ContentValues {
         result.put("style",config.toString())
         return result
     }
-    for (key in listOf("bg","fg","end","photo","dim","zoom","x","y")) config.remove(key)
-    if (input.containsKey("color")) result.put("color",input.getAsInteger("color"))
-    if (input.containsKey("bg")) config.put("bg",input.getAsInteger("bg"))
-    if (input.containsKey("end")) config.put("end",input.getAsInteger("end"))
-    if (input.containsKey("photo")) config.put("photo",input.getAsString("photo")).put("dim",130).put("fg",Color.WHITE)
+    if (input.containsKey("color") || input.containsKey("bg")) {
+        config.remove("bg"); config.remove("end")
+        if (input.containsKey("color")) result.put("color",input.getAsInteger("color"))
+        if (input.containsKey("bg")) config.put("bg",input.getAsInteger("bg"))
+        if (input.containsKey("end")) config.put("end",input.getAsInteger("end"))
+    }
+    if (input.containsKey("photo")) {
+        val key=input.getAsString("photo")
+        if (key.isNullOrBlank()) {
+            config.dropLegacyTone()
+            for (field in listOf("photo","photoOpacity","zoom","x","y")) config.remove(field)
+        } else {
+            val opacity=config.photoOpacity()
+            config.dropLegacyTone()
+            config.put("photo",key).put("photoOpacity",opacity)
+            for (field in listOf("zoom","x","y")) config.remove(field)
+        }
+    }
+    if (input.containsKey("photoOpacity") && config.optString("photo").isNotBlank()) {
+        config.dropLegacyTone()
+        config.put("photoOpacity",input.getAsInteger("photoOpacity").coerceIn(0,100))
+    }
     result.put("style",config.toString())
     return result
 }
 
+private fun JSONObject.dropLegacyTone() {
+    // Older photo styles bundled a default foreground with the tone. Retain all other style keys.
+    if (has("dim")) {
+        val oldDefault=if (optInt("dim")<0) Color.BLACK else Color.WHITE
+        if (optInt("fg",0)==oldDefault) remove("fg")
+    }
+    remove("dim")
+}
+internal fun JSONObject.photoOpacity(): Int = optInt("photoOpacity",100).coerceIn(0,100)
+internal fun JSONObject.photoVisible(): Boolean = optString("photo").isNotBlank() && photoOpacity()>0
+internal fun JSONObject.backgroundInk(base: Int,defaultInk: Int): Int =
+    optInt("fg",if (photoVisible() && photoOpacity()>=35) Color.WHITE else if (has("bg")) contrast(base) else defaultInk)
+
+internal fun TextView.photoTextShadow(visible: Boolean, ink: Int) {
+    // Contrast aid for busy photos without tinting the photo itself.
+    if (visible) setShadowLayer(context.dp(2).toFloat(),0f,0f,if (Color.luminance(ink)>.19) Color.BLACK else Color.WHITE)
+    else setShadowLayer(0f,0f,0f,Color.TRANSPARENT)
+}
 internal fun photoLayers(base: GradientDrawable, image: android.graphics.Bitmap, style: JSONObject): android.graphics.drawable.LayerDrawable {
     val photo=Cover(image,style.optInt("zoom",100),style.optInt("x",50),style.optInt("y",50))
-    val dim=style.optInt("dim",120)
-    val tone=if (dim<0) 255 else 0
-    val veil=ColorDrawable(Color.argb(kotlin.math.abs(dim),tone,tone,tone))
-    return android.graphics.drawable.LayerDrawable(arrayOf(base,photo,veil))
+    photo.alpha=(style.photoOpacity()*255+50)/100
+    // v0.2.6 legacy styles keep their exact previous appearance until photo/opacity is edited.
+    if (!style.has("photoOpacity")) {
+        val dim=style.optInt("dim",120).coerceIn(-255,255)
+        val tone=if (dim<0) 255 else 0
+        val veil=ColorDrawable(Color.argb(kotlin.math.abs(dim),tone,tone,tone))
+        return android.graphics.drawable.LayerDrawable(arrayOf(base,photo,veil))
+    }
+    return android.graphics.drawable.LayerDrawable(arrayOf(base,photo))
+}
+
+/** Live preview uses exactly the same base/cover renderer as the editor and card. */
+internal fun Context.opacityEditor(style: JSONObject, base: Int, title: String, sample: String,onStyle: (ContentValues)->Unit) {
+    sheet("Прозрачность фото") { dialog ->
+        val ctx=context
+        val config=JSONObject(style.toString()).apply { dropLegacyTone();put("photoOpacity",style.photoOpacity()) }
+        val preview=ctx.column().apply { contentDescription="Предпросмотр прозрачности"; clipToOutline=true }
+        val bg=config.optInt("bg",base)
+        val head=ctx.label(title.ifBlank { "Заголовок" },20).apply { setPadding(ctx.dp(12),ctx.dp(8),ctx.dp(12),ctx.dp(8)) }
+        val body=ctx.label(sample.ifBlank { "Текст заметки" },16).apply { maxLines=3; setPadding(ctx.dp(12),ctx.dp(8),ctx.dp(12),ctx.dp(12)) }
+        preview.addView(head,-1,-2); preview.addView(body,-1,-2)
+        addView(preview,-1,ctx.dp(132))
+        val caption=ctx.label("",15)
+        addView(caption,-1,-2)
+        val slider=SeekBar(ctx).apply { contentDescription="Непрозрачность фото"; max=100; progress=config.photoOpacity() }
+        addView(slider,-1,ctx.dp(48))
+        addView(ctx.label("0% — только цвет/градиент; 100% — только фото.",13,ctx.muted))
+        var image: android.graphics.Bitmap?=null
+        fun refresh() {
+            config.put("photoOpacity",slider.progress)
+            val tile=ctx.panel(bg,16).apply {
+                if (config.has("end")) { orientation=GradientDrawable.Orientation.TL_BR; colors=intArrayOf(bg,config.getInt("end")) }
+            }
+            preview.background=image?.let { photoLayers(tile,it,config) } ?: tile
+            val fg=config.backgroundInk(bg,ctx.ink)
+            val band=config.titleBand(bg)
+            head.setBackgroundColor(band); head.setTextColor(config.titleInk(band,fg))
+            body.setTextColor(fg); body.photoTextShadow(config.photoVisible(),fg)
+            caption.text="Непрозрачность фото: "+slider.progress+" %"
+        }
+        slider.setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(view: SeekBar,n: Int,user: Boolean) { refresh() }
+            override fun onStartTrackingTouch(view: SeekBar) {}
+            override fun onStopTrackingTouch(view: SeekBar) {}
+        })
+        option("Применить",dialog) { onStyle(ContentValues().apply { put("photoOpacity",slider.progress) }) }
+        option("Отмена",dialog) {}
+        refresh()
+        Photos.load(ctx,style.optString("photo"),500) { bitmap -> image=bitmap;refresh() }
+    }
 }
 
 internal fun Context.pickFolder(all: List<Card>, ids: List<String>, moveTo: (String)->Unit) {

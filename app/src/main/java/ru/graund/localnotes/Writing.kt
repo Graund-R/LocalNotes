@@ -38,6 +38,43 @@ internal class Writing(context: Context) : EditText(context) {
         } finally { endBatchEdit() }
         return true
     }
+    /** Convert each selected paragraph, excluding the next paragraph when end lands at its start.
+     * Edit only prefixes, from bottom to top, preserving all body spans and embedded objects.
+     */
+    fun listSelection(kind: String,subitem: Boolean=false) {
+        val from=minOf(selectionStart,selectionEnd).coerceIn(0,length())
+        val to=maxOf(selectionStart,selectionEnd).coerceIn(from,length())
+        val first=text.lastIndexOf('\n',from-1)+1
+        val lastChar=if (to>from) to-1 else to
+        val last=text.indexOf('\n',lastChar).let { if (it<0) length() else it }
+        val starts=mutableListOf(first)
+        for (i in first until last) if (text[i]=='\n') starts.add(i+1)
+        data class Edit(val a: Int,val b: Int,val value: String)
+        val edits=starts.mapIndexedNotNull { n,line ->
+            val stop=text.indexOf('\n',line).let { if (it<0) length() else it }
+            val value=text.subSequence(line,stop).toString()
+            val old=itemPrefix.matchAt(value,0) ?: Regex("""([ \t]*)([☐☑•]|[0-9]{1,9}\.)([ \t]*)$""").matchEntire(value)
+            val indent=old?.groupValues?.get(1) ?: value.takeWhile { it==' ' || it=='\t' }
+            val prior=old?.groupValues?.get(2)
+            val marker=when(kind) {
+                "check" -> if (prior=="☑") "☑" else "☐"
+                "bullet" -> "•"
+                else -> "${n+1}."
+            }
+            val desired=(if (subitem && indent.length<4) "    " else indent)+marker+(old?.groupValues?.get(3) ?: " ")
+            val prefixEnd=old?.range?.last?.plus(1) ?: indent.length
+            // Preserve leading indentation for plain lines and existing list spacing.
+            if (value.substring(0,prefixEnd)==desired) null else Edit(line,line+prefixEnd,desired)
+        }
+        if(edits.isEmpty()) return
+        beginBatchEdit()
+        try {
+            android.view.inputmethod.BaseInputConnection.removeComposingSpans(text)
+            for(e in edits.asReversed()) text.replace(e.a,e.b,e.value)
+            val delta=edits.sumOf { it.value.length-(it.b-it.a) }
+            setSelection(first,(last+delta).coerceIn(first,length()))
+        } finally { endBatchEdit() }
+    }
     override fun onKeyDown(keyCode: Int,event: KeyEvent): Boolean {
         if (keyCode==KeyEvent.KEYCODE_ENTER && event.hasNoModifiers() && continueList()) return true
         return super.onKeyDown(keyCode,event)

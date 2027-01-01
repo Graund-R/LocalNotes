@@ -38,7 +38,7 @@ jobs:
             adb shell getprop sys.boot_completed
             timeout 150s ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=ru.graund.localnotes.ExternalBackupTest --info
             cp -a app/build/reports/androidTests/ external-backup-test-report/
-            timeout 180s ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=ru.graund.localnotes.InteractionTest,ru.graund.localnotes.NotesTest,ru.graund.localnotes.UpgradeTest --info
+            timeout 180s ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=ru.graund.localnotes.InteractionTest,ru.graund.localnotes.NotesTest,ru.graund.localnotes.UpgradeTest,ru.graund.localnotes.LayerStateTest --info
             adb logcat -d -s LocalNotesBench:I > benchmarks.txt
       - uses: actions/upload-artifact@v4
         if: always()
