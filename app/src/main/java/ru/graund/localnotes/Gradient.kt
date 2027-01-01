@@ -10,13 +10,23 @@ import android.widget.*
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
-internal fun JSONObject.titleBand(base: Int): Int {
+internal fun JSONObject.titleBand(base: Int, defaultBase: Int=base): Int {
     if (has("titleBg")) return getInt("titleBg")
     if (optBoolean("plainTitle")) return Color.TRANSPARENT
-    // Keep the selected paper hue in the automatic title band, independent of photo opacity.
-    val light=Color.luminance(base)>.19
+    // Keep an old card visually identical until its first background change; new/reset
+    // headers are independent and derive from the theme's single default color.
+    val independent=optBoolean("titleDefault")
+    if (!independent && photoVisible()) return Color.rgb(45,69,65)
+    val color=if (independent) defaultBase else base
+    val light=Color.luminance(color)>.19
     fun shade(n: Int) = if (light) n*78/100 else n+(255-n)*24/100
-    return Color.rgb(shade(Color.red(base)),shade(Color.green(base)),shade(Color.blue(base)))
+    return Color.rgb(shade(Color.red(color)),shade(Color.green(color)),shade(Color.blue(color)))
+}
+
+/** Freeze the exact formerly automatic band before changing a legacy card's body layer. */
+internal fun JSONObject.freezeLegacyTitle(base: Int, defaultBase: Int) {
+    if (!has("titleBg") && !optBoolean("plainTitle") && !optBoolean("titleDefault"))
+        put("titleBg",titleBand(base,defaultBase))
 }
 
 internal fun JSONObject.titleInk(band: Int, default: Int) =
@@ -58,10 +68,10 @@ internal fun Context.gradientEditor(style: JSONObject, base: Int, title: String,
             orientation=GradientDrawable.Orientation.TL_BR
             this.colors=colors.copyOf()
         }
-        val config=JSONObject(style.toString()).put("bg",colors[0]).put("end",colors[1])
+        val config=JSONObject(style.toString()).apply { freezeLegacyTitle(style.optInt("bg",base),tints[0]) }.put("bg",colors[0]).put("end",colors[1])
         preview.background=image?.let { photoLayers(tile,it,config) } ?: tile
         val inkColor=config.backgroundInk(colors[0],ink)
-        val band=config.titleBand(colors[0])
+        val band=config.titleBand(colors[0],tints[0])
         heading.setBackgroundColor(band)
         heading.setTextColor(style.titleInk(band,inkColor))
         body.setTextColor(inkColor)

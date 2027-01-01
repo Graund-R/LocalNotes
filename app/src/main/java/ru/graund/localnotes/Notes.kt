@@ -46,6 +46,7 @@ internal class Notes(context: Context, dbName: String = "localnotes.db") : SQLit
                 values.put("created",System.currentTimeMillis())
                 values.put("rank",-System.currentTimeMillis())
                 values.put("parent",parent)
+                values.put("style","{\"titleDefault\":true}")
                 db.insertOrThrow("notes",null,values)
             }
             fun write(table: String,text: String) {

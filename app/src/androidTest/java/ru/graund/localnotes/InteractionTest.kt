@@ -162,7 +162,7 @@ class InteractionTest {
             }
             checkBand(null)
             screen.onActivity { it.click("Действия · "+name) }
-            pressSheet("Цвет заголовка")
+            pressSheet("Цвет шапки")
             pressSheet("#642C3B")
             checkBand(custom)
         }
@@ -200,8 +200,8 @@ class InteractionTest {
             val last=style().getInt("end")
             assertNotEquals(first,last)
             screen.onActivity { it.click("Фон") }
-            pressSheet("Цвет заголовка")
-            pressSheet("Фон заголовка")
+            pressSheet("Цвет шапки")
+            pressSheet("Сплошной цвет шапки")
             pressSheet("#DE4438")
             waitUntil("Цвет полосы") { style().has("titleBg") }
             assertEquals(first,style().getInt("bg"))
@@ -340,10 +340,15 @@ class InteractionTest {
                     touch(MotionEvent.ACTION_MOVE,-field.width*.25f)
                     touch(MotionEvent.ACTION_UP,-field.width*.25f)
                     assertTrue(tag.info.getInt("scale") in 15..79)
-                    editor.click("Фон")
+                    editor.click("Цвет шапки")
                 }
+                pressSheet("Сплошной цвет шапки");pressSheet("#DE4438")
+                waitUntil("Красная шапка") { db.cards().first { it.id==id }.style.json().optInt("titleBg")==Color.parseColor("#DE4438") }
+                screen.onActivity { it.click("Фон") }
                 pressSheet("Песок")
                 waitUntil("Базовый цвет не сохранился") { db.cards().first { it.id==id }.color==1 }
+                screen.onActivity { it.click("Фон") };pressSheet("Градиент");pressSheet("Применить")
+                waitUntil("Градиент не сохранён") { db.cards().first { it.id==id }.style.json().let { it.has("end") && it.optInt("titleBg")==Color.parseColor("#DE4438") } }
                 screen.onActivity { it.click("Фон") }
                 pressSheet("Фото из галереи")
                 waitUntil("Фон не сохранился") { db.cards().firstOrNull { it.id==id }?.style?.json()?.has("photo")==true }
@@ -363,7 +368,7 @@ class InteractionTest {
                 screen.onActivity { it.click("Фон") }
                 pressSheet("Небо")
                 waitUntil("Цвет не заменил фото") {
-                    db.cards().firstOrNull { it.id==id }?.let { it.color==2 && it.style.json().optString("photo")==key && it.style.json().photoOpacity()==100 }==true
+                    db.cards().firstOrNull { it.id==id }?.let { it.color==2 && it.style.json().optString("photo")==key && it.style.json().photoOpacity()==100 && it.style.json().optInt("titleBg")==Color.parseColor("#DE4438") }==true
                 }
                 waitUntil("Полностью непрозрачное фото не перекрашивается") {
                     var ok=false;screen.onActivity { editor ->
@@ -372,7 +377,7 @@ class InteractionTest {
                             assertNear(Color.MAGENTA,sample(d))
                             val heading=editor.views().filterIsInstance<EditText>().single { it.hint=="Название" }
                             val strip=(heading.parent as View).background as android.graphics.drawable.ColorDrawable
-                            assertEquals(org.json.JSONObject().titleBand(editor.tints[2]),strip.color)
+                            assertEquals(Color.parseColor("#DE4438"),strip.color)
                             ok=true
                         }
                     };ok
@@ -390,12 +395,14 @@ class InteractionTest {
                         }
                     };ok
                 }
+                screen.onActivity { it.click("Цвет шапки") };pressSheet("Сплошной цвет шапки");pressSheet("#305BD8")
+                waitUntil("Синяя шапка не должна менять фон") { db.cards().first { it.id==id }.let { card -> card.color==2 && card.style.json().let { it.optString("photo")==key && it.photoOpacity()==50 && it.optInt("titleBg")==Color.parseColor("#305BD8") } } }
                 screen.onActivity { it.click("Фон") };pressSheet("Убрать фото")
-                waitUntil("Фото удалено, цвет сохранён") { db.cards().first { it.id==id }.let { it.color==2 && !it.style.json().has("photo") } }
+                waitUntil("Фото удалено, цвет сохранён") { db.cards().first { it.id==id }.let { it.color==2 && !it.style.json().has("photo") && it.style.json().optInt("titleBg")==Color.parseColor("#305BD8") } }
                 screen.onActivity { it.click("Фон") };pressSheet("Фото из галереи")
                 waitUntil("Фото повторно не записано") { db.cards().first { it.id==id }.style.json().has("photo") }
                 screen.onActivity { it.click("Фон") };pressSheet("Сбросить цвет фона")
-                waitUntil("Сброс цвета удалил фото") { db.cards().first { it.id==id }.let { it.color==0 && it.style.json().has("photo") } }
+                waitUntil("Сброс цвета удалил фото") { db.cards().first { it.id==id }.let { it.color==0 && it.style.json().has("photo") && it.style.json().optInt("titleBg")==Color.parseColor("#305BD8") } }
                 assertEquals("А"+OBJECT+"Б",db.read(id)!!.body)
             }
             context.settings.edit().putString("folder",folder).putInt("theme",1).remove("open").commit()
@@ -404,17 +411,17 @@ class InteractionTest {
                     var ok=false;screen.onActivity { home ->
                         val title=home.views().filterIsInstance<TextView>().firstOrNull { it.text.toString()==name }
                         val d=((title?.parent as? View)?.parent as? View)?.background
-                        if(d is android.graphics.drawable.LayerDrawable) { assertNear(Color.MAGENTA,sample(d));ok=true }
+                        if(d is android.graphics.drawable.LayerDrawable) { assertNear(Color.MAGENTA,sample(d));assertEquals(Color.parseColor("#305BD8"),((title?.parent as View).background as android.graphics.drawable.ColorDrawable).color);ok=true }
                     };ok
                 }
-                screen.onActivity { it.click("Действия · "+name) };pressSheet("Фон карточки");pressSheet("Прозрачность фото")
+                screen.onActivity { it.click("Действия · "+name) };pressSheet("Фон содержимого");pressSheet("Прозрачность фото")
                 setOpacity(0);pressSheet("Применить")
                 waitUntil("Фото скрыто, но не удалено") { db.cards().first { it.id==id }.style.json().let { it.has("photo") && it.photoOpacity()==0 } }
                 waitUntil("Остался базовый светлый фон") {
                     var ok=false;screen.onActivity { home ->
                         val title=home.views().filterIsInstance<TextView>().firstOrNull { it.text.toString()==name }
                         val d=((title?.parent as? View)?.parent as? View)?.background
-                        if(d is android.graphics.drawable.GradientDrawable) { assertNear(home.tints[0],sample(d));ok=true }
+                        if(d is android.graphics.drawable.GradientDrawable) { assertNear(home.tints[0],sample(d));assertEquals(Color.parseColor("#305BD8"),((title?.parent as View).background as android.graphics.drawable.ColorDrawable).color);ok=true }
                     };ok
                 }
             }
@@ -424,10 +431,10 @@ class InteractionTest {
                     var ok=false;screen.onActivity { home ->
                         val title=home.views().filterIsInstance<TextView>().firstOrNull { it.text.toString()==name }
                         val d=((title?.parent as? View)?.parent as? View)?.background
-                        if(d is android.graphics.drawable.GradientDrawable) { assertNear(home.tints[0],sample(d));ok=true }
+                        if(d is android.graphics.drawable.GradientDrawable) { assertNear(home.tints[0],sample(d));assertEquals(Color.parseColor("#305BD8"),((title?.parent as View).background as android.graphics.drawable.ColorDrawable).color);ok=true }
                     };ok
                 }
-                screen.onActivity { it.click("Действия · "+name) };pressSheet("Фон карточки");pressSheet("Прозрачность фото")
+                screen.onActivity { it.click("Действия · "+name) };pressSheet("Фон содержимого");pressSheet("Прозрачность фото")
                 setOpacity(50);pressSheet("Применить")
                 waitUntil("Полупрозрачное фото в тёмной теме") {
                     var ok=false;screen.onActivity { home ->
@@ -435,14 +442,14 @@ class InteractionTest {
                         val d=((title?.parent as? View)?.parent as? View)?.background
                         if(d is android.graphics.drawable.LayerDrawable) {
                             val bg=home.tints[0]
-                            assertNear(Color.rgb((Color.red(bg)+255)/2,Color.green(bg)/2,(Color.blue(bg)+255)/2),sample(d));ok=true
+                            assertNear(Color.rgb((Color.red(bg)+255)/2,Color.green(bg)/2,(Color.blue(bg)+255)/2),sample(d));assertEquals(Color.parseColor("#305BD8"),((title?.parent as View).background as android.graphics.drawable.ColorDrawable).color);ok=true
                         }
                     };ok
                 }
             }
         } finally { device.removeMonitor(monitor); file.delete() }
     }
-    @Test fun automaticTitleBandFollowsBaseWithPhotoInBothThemes() {
+    @Test fun independentTitleBandWithPhotoInBothThemes() {
         val folder=uid();val id=uid();val key=uid();val name="Полоса фото "+id.take(6)
         db.create(Note(folder,"Фоны заголовков","",0),"",true)
         db.create(Note(id,name,"Цвет и фото",0),folder)
@@ -466,12 +473,12 @@ class InteractionTest {
                 Variant("plain/100",5,100,plain=true)
             )
             fun apply(v:Variant) {
-                val style=org.json.JSONObject().put("photo",key).put("photoOpacity",v.opacity)
+                val style=org.json.JSONObject().put("photo",key).put("photoOpacity",v.opacity).put("titleDefault",true)
                 v.bg?.let { style.put("bg",it) };v.end?.let { style.put("end",it) }
-                v.manual?.let { style.put("titleBg",it) };if(v.plain) style.put("plainTitle",true)
+                v.manual?.let { style.put("titleBg",it);style.remove("titleDefault") };if(v.plain) { style.put("plainTitle",true);style.remove("titleDefault") }
                 db.patch(listOf(id)) { ContentValues().apply { put("color",v.color);put("style",style.toString()) } }
             }
-            fun expected(ctx:android.content.Context,v:Variant)=v.manual ?: if(v.plain) Color.TRANSPARENT else shade(v.bg ?: ctx.tints[v.color])
+            fun expected(ctx:android.content.Context,v:Variant)=v.manual ?: if(v.plain) Color.TRANSPARENT else shade(ctx.tints[0])
             for(theme in listOf(1,2)) {
                 context.settings.edit().clear().putInt("theme",theme).putString("folder",folder).commit()
                 for(v in variants) {

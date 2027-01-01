@@ -95,29 +95,28 @@ internal fun Desk.imagePicker(code: Int) {
 }
 
 internal fun Context.titleMenu(style: JSONObject,onStyle: (ContentValues)->Unit) {
-    sheet("Цвет заголовка") { window ->
+    sheet("Цвет шапки") { window ->
         fun choose(key: String) {
-            inkMenu(if (style.has(key)) style.getInt(key) else null) { color ->
+            inkMenu(if (style.has(key)) style.getInt(key) else null,
+                if(key=="titleBg") "Сплошной цвет шапки" else "Цвет текста шапки") { color ->
                 onStyle(ContentValues().apply { if (color==null) putNull(key) else put(key,color) })
             }
         }
+        addView(context.label("Шапка и фон содержимого настраиваются отдельно.",14,context.muted))
         swatches(extraPaper,style.optInt("titleBg")) { color ->
-            window.dismiss()
-            onStyle(ContentValues().apply { put("titleBg",color) })
+            window.dismiss();onStyle(ContentValues().apply { put("titleBg",color) })
         }
-        option("Фон заголовка",window) { choose("titleBg") }
-        option("Текст заголовка",window) { choose("titleFg") }
-        option("Автоматический цвет",window) {
-            onStyle(ContentValues().apply { putNull("titleBg"); putNull("titleFg") })
+        option("Сплошной цвет шапки",window) { choose("titleBg") }
+        option("Цвет текста шапки",window) { choose("titleFg") }
+        option("Цвет шапки по умолчанию",window) {
+            onStyle(ContentValues().apply { putNull("titleBg") })
         }
-        option("Как у заметки",window) {
-            onStyle(ContentValues().apply { putNull("titleBg"); putNull("titleFg"); put("plainTitle",true) })
-        }
+        if(style.optBoolean("plainTitle")) addView(context.label("Сохранён старый прозрачный режим. Выбор цвета отключит его.",13,context.muted))
     }
 }
 
 internal fun Context.backgroundMenu(style: JSONObject, base: Int, title: String, sample: String, onStyle: (ContentValues)->Unit, photo: ()->Unit, more: (() -> Unit)? = null) {
-    sheet("Фон заметки") { dialog ->
+    sheet("Фон содержимого") { dialog ->
         val colors = context.row()
         for ((i,color) in context.tints.withIndex()) {
             val swatch = View(context).apply {
@@ -145,7 +144,7 @@ internal fun Context.backgroundMenu(style: JSONObject, base: Int, title: String,
             }
         }
         option("Сбросить цвет фона",dialog) { onStyle(ContentValues().apply { put("color",0) }) }
-        option("Цвет заголовка",dialog) { titleMenu(style,onStyle) }
+        option("Цвет шапки",dialog) { titleMenu(style,onStyle) }
         swatches(extraPaper) { color ->
             dialog.dismiss()
             onStyle(ContentValues().apply { put("bg",color) })
@@ -156,13 +155,16 @@ internal fun Context.backgroundMenu(style: JSONObject, base: Int, title: String,
 }
 
 internal fun photoStyle(key: String) = ContentValues().apply { put("photo",key) }
-internal fun Card.backgroundValues(input: ContentValues): ContentValues {
+internal fun Card.backgroundValues(input: ContentValues, base: Int=dayColors.getOrElse(color){dayColors[0]},defaultBase: Int=dayColors[0]): ContentValues {
     val result = ContentValues()
     val config = style.json()
     if (input.containsKey("titleBg") || input.containsKey("titleFg")) {
         if (input.containsKey("titleBg")) {
-            if (input.getAsBoolean("plainTitle")==true) config.put("plainTitle",true)
-            else config.remove("plainTitle")
+            config.remove("plainTitle")
+            if(input.getAsBoolean("plainTitle")==true) {
+                config.put("plainTitle",true);config.remove("titleDefault")
+            } else if(input.get("titleBg")==null) config.put("titleDefault",true)
+            else config.remove("titleDefault")
         }
         for (key in listOf("titleBg","titleFg")) if (input.containsKey(key)) {
             if (input.get(key)==null) config.remove(key) else config.put(key,input.getAsInteger(key))
@@ -170,6 +172,8 @@ internal fun Card.backgroundValues(input: ContentValues): ContentValues {
         result.put("style",config.toString())
         return result
     }
+    if(listOf("color","bg","photo","photoOpacity").any { input.containsKey(it) })
+        config.freezeLegacyTitle(config.optInt("bg",base),defaultBase)
     if (input.containsKey("color") || input.containsKey("bg")) {
         config.remove("bg"); config.remove("end")
         if (input.containsKey("color")) result.put("color",input.getAsInteger("color"))
@@ -230,7 +234,7 @@ internal fun photoLayers(base: GradientDrawable, image: android.graphics.Bitmap,
 internal fun Context.opacityEditor(style: JSONObject, base: Int, title: String, sample: String,onStyle: (ContentValues)->Unit) {
     sheet("Прозрачность фото") { dialog ->
         val ctx=context
-        val config=JSONObject(style.toString()).apply { dropLegacyTone();put("photoOpacity",style.photoOpacity()) }
+        val config=JSONObject(style.toString()).apply { freezeLegacyTitle(style.optInt("bg",base),ctx.tints[0]);dropLegacyTone();put("photoOpacity",style.photoOpacity()) }
         val preview=ctx.column().apply { contentDescription="Предпросмотр прозрачности"; clipToOutline=true }
         val bg=config.optInt("bg",base)
         val head=ctx.label(title.ifBlank { "Заголовок" },20).apply { setPadding(ctx.dp(12),ctx.dp(8),ctx.dp(12),ctx.dp(8)) }
@@ -250,7 +254,7 @@ internal fun Context.opacityEditor(style: JSONObject, base: Int, title: String, 
             }
             preview.background=image?.let { photoLayers(tile,it,config) } ?: tile
             val fg=config.backgroundInk(bg,ctx.ink)
-            val band=config.titleBand(bg)
+            val band=config.titleBand(bg,ctx.tints[0])
             head.setBackgroundColor(band); head.setTextColor(config.titleInk(band,fg))
             body.setTextColor(fg); body.photoTextShadow(config.backgroundShadow(bg,fg),fg)
             caption.text="Непрозрачность фото: "+slider.progress+" %"

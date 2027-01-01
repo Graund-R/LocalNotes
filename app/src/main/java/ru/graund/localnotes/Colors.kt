@@ -44,14 +44,14 @@ internal fun LinearLayout.swatches(colors: List<Int>, active: Int? = null, selec
         addView(line,-1,-2)
     }
 }
-internal fun Context.inkMenu(current: Int?, pick: (Int?) -> Unit) {
+internal fun Context.inkMenu(current: Int?,title: String="Цвет текста", pick: (Int?) -> Unit) {
     val recent=settings.getString("recentInk","").orEmpty().split(",").mapNotNull { it.toIntOrNull() }
     fun choose(color: Int) {
         val saved=(listOf(color)+recent).distinct().take(12)
         settings.edit().putString("recentInk",saved.joinToString(",")).apply()
         pick(color)
     }
-    sheet("Цвет текста") { dialog ->
+    sheet(title) { dialog ->
         option("Автоматический",dialog) { pick(null) }
         if (recent.isNotEmpty()) {
             addView(context.label("Недавние",14,context.muted).apply { setPadding(context.dp(6),0,0,context.dp(4)) })

@@ -76,8 +76,21 @@ class LayerStateTest {
             assertEquals(legacy.toString(),config().toString());assertEquals(n,db.read(n.id))
             val restoredAuto=db.cards().first { it.id==auto.id }.style.json()
             assertEquals(legacyAuto.toString(),restoredAuto.toString())
-            assertEquals(JSONObject().titleBand(Color.RED),restoredAuto.titleBand(Color.RED))
+            assertEquals(Color.rgb(45,69,65),restoredAuto.titleBand(Color.RED))
+            db.patch(listOf(auto.id)) { it.backgroundValues(ContentValues().apply { put("bg",Color.BLUE);put("end",Color.YELLOW) },Color.RED,Color.GREEN) }
+            val frozen=db.cards().first { it.id==auto.id }.style.json()
+            assertEquals(Color.BLUE,frozen.getInt("bg"));assertEquals(Color.rgb(45,69,65),frozen.getInt("titleBg"))
+            assertEquals(Color.rgb(45,69,65),frozen.titleBand(Color.BLUE,Color.GREEN))
+            db.patch(listOf(auto.id)) { it.backgroundValues(ContentValues().apply { putNull("titleBg") },Color.RED,Color.GREEN) }
+            val reset=db.cards().first { it.id==auto.id }.style.json()
+            assertTrue(reset.optBoolean("titleDefault"));assertEquals(Color.BLUE,reset.getInt("bg"))
+            assertEquals(JSONObject().titleBand(Color.GREEN),reset.titleBand(Color.BLUE,Color.GREEN))
             assertEquals(Color.YELLOW,config().titleBand(Color.RED))
+            db.patch(listOf(auto.id)) { ContentValues().apply { put("style",JSONObject(legacyAuto.toString()).put("plainTitle",true).toString()) } }
+            db.patch(listOf(auto.id)) { it.backgroundValues(ContentValues().apply { put("photoOpacity",50) },Color.RED,Color.GREEN) }
+            val plain=db.cards().first { it.id==auto.id }.style.json()
+            assertTrue(plain.optBoolean("plainTitle"));assertEquals(Color.TRANSPARENT,plain.titleBand(Color.RED,Color.GREEN))
+
             Backup.restore(context,db,Uri.fromFile(updated))
             assertEquals(saved,config().toString());assertEquals(n,db.read(n.id));assertNotNull(context.bitmap(key,20))
         } finally { db.close();context.deleteDatabase(dbName);old.delete();updated.delete();photo.delete();image.recycle() }

@@ -50,7 +50,8 @@ class Editor : Desk() {
         bar.addView(action("‹ Назад","К заметкам") { closeEditor() })
         status = label("Открытие…",13,muted).apply { gravity = Gravity.CENTER }
         bar.fill(status)
-        bar.addView(action("Фон","Фон карточки") { if (ready) chooseBackground() })
+        bar.addView(action("Фон","Фон содержимого") { if (ready) chooseBackground() })
+        bar.addView(action("Шапка","Цвет шапки") { if (ready) titleMenu(cardStyle,::changeBackground) })
         val menu = action("⋮","Действия с заметкой") {}
         menu.textSize = 23f
         menu.setOnClickListener { if (ready) actions() }
@@ -249,7 +250,7 @@ class Editor : Desk() {
         body.setHintTextColor(fg and 0x00ffffff or 0x99000000.toInt())
         body.highlightColor=fg and 0x00ffffff or 0x55000000
         updateInkButton()
-        val band=style.titleBand(bg)
+        val band=style.titleBand(bg,tints[0])
         strip.setBackgroundColor(band)
         val titleColor=style.titleInk(band,fg)
         heading.setTextColor(titleColor)
@@ -282,7 +283,7 @@ class Editor : Desk() {
         val previous=color
         color=values.getAsInteger("color") ?: color
         mutate("Фон изменён",{
-            val undo=patch(listOf(noteId)) { it.backgroundValues(values) }
+            val undo=patch(listOf(noteId)) { it.backgroundValues(values,tints.getOrElse(it.color){tints[0]},tints[0]) }
             val revert: () -> Unit = {
                 undo()
                 runOnUiThread {
@@ -341,7 +342,7 @@ class Editor : Desk() {
     private fun message(value: String) = notice(value)
     private fun actions() {
         val actions = linkedMapOf<String,()->Unit>(
-            "Фон карточки" to { chooseBackground() },
+            "Фон содержимого" to { chooseBackground() },
             "Новый блок" to { makeBlock() },
             "Свернуть всё" to { toggleAll(false) },
             "Раскрыть всё" to { toggleAll(true) },
@@ -358,7 +359,7 @@ class Editor : Desk() {
             "Новая заметка из выделения" to { extract() },
             "История версий" to { history() }
         )
-        actions["Цвет заголовка"]={ titleMenu(cardStyle,::changeBackground) }
+        actions["Цвет шапки"]={ titleMenu(cardStyle,::changeBackground) }
         actions["Картинка заголовка"]={
             val options=if (cardStyle.has("titlePhoto")) listOf("Выбрать картинку","Убрать картинку") else listOf("Выбрать картинку")
             choice("Картинка заголовка",options) { i -> if (i==0) imagePicker(5) else changeTitlePhoto(null) }
@@ -377,7 +378,7 @@ class Editor : Desk() {
         if (loadedState==NORMAL) actions["В архив"] = { sendTo(ARCHIVE) }
         if (loadedState==ARCHIVE) actions["Вернуть из архива"] = { sendTo(NORMAL) }
         actions["Удалить"] = { confirm("Переместить в корзину?","Заметку можно будет восстановить.","Удалить") { sendTo(TRASH) } }
-        commands("Заметка",actions,listOf("Цвет заголовка","Картинка заголовка","Папка","Найти и заменить","Оглавление","История версий","В архив","Вернуть из архива","Удалить"))
+        commands("Заметка",actions,listOf("Цвет шапки","Картинка заголовка","Папка","Найти и заменить","Оглавление","История версий","В архив","Вернуть из архива","Удалить"))
     }
     private var loadedState = NORMAL
     override fun reload() {

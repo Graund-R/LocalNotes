@@ -451,7 +451,7 @@ class Home : Desk() {
             box.background = tile
             val key = s.optString("photo")
             if (s.photoVisible()) backgroundPhoto(box,key,s,tile,item.id)
-            val band=s.titleBand(bg)
+            val band=s.titleBand(bg,tints[0])
             val titleColor=s.titleInk(band,fg)
             val top = row().apply {
                 setBackgroundColor(band)
@@ -671,7 +671,7 @@ class Home : Desk() {
                 actions["Иконка"] = { prompt("Иконка",cards.first().style.json().optString("icon")) { value ->
                     style(ids) { put("icon",value) }
                 } }
-            } else actions["Фон карточки"] = {
+            } else actions["Фон содержимого"] = {
                 val example=cards.first()
                 backgroundMenu(example.style.json(),tints[example.color],example.title,example.preview.take(240),{ values -> applyBackground(ids,values) },
                     { photoTargets=ids; imagePicker(21) }, { customize(ids,cards.first()) })
@@ -683,7 +683,7 @@ class Home : Desk() {
                     else style(ids) { remove("titlePhoto") }
                 }
             }
-            if (cards.none { it.folder }) actions["Цвет заголовка"]={
+            if (cards.none { it.folder }) actions["Цвет шапки"]={
                 titleMenu(cards.first().style.json()) { values -> applyBackground(ids,values) }
             }
             actions["Теги"] = {
@@ -723,7 +723,7 @@ class Home : Desk() {
         val common=when {
             page==TRASH -> listOf("Восстановить","Удалить навсегда","Выделить")
             one?.folder==true -> listOf("Добавить заметки","Переименовать","Цвет папки","В папку","Вынуть из папки","Выделить","Удалить")
-            else -> listOf("В папку","Вынуть из папки","Фон карточки","Цвет заголовка","Картинка заголовка","Выделить","В архив","Вернуть в заметки","Удалить")
+            else -> listOf("В папку","Вынуть из папки","Фон содержимого","Цвет шапки","Картинка заголовка","Выделить","В архив","Вернуть в заметки","Удалить")
         }
         commands(one?.title?.ifBlank { "Без названия" } ?: "Выбрано · ${ids.size}",actions,common)
     }
@@ -772,12 +772,12 @@ class Home : Desk() {
                         style(ids) { put("zoom",listOf(100,125,150,200)[z]); put("x",p%3*50); put("y",p/3*50) }
                     }
                 }
-                10 -> applyAction("Оформление сброшено") { patch(ids) { ContentValues().apply { put("style",""); put("color",0) } } }
+                10 -> applyAction("Оформление сброшено") { patch(ids) { ContentValues().apply { put("style","{\"titleDefault\":true}"); put("color",0) } } }
             }
         }
     }
     private fun applyBackground(ids: List<String>,values: ContentValues) {
-        applyAction("Фон изменён") { patch(ids) { it.backgroundValues(values) } }
+        applyAction("Фон изменён") { patch(ids) { it.backgroundValues(values,tints.getOrElse(it.color){tints[0]},tints[0]) } }
     }
     private fun backgroundPhoto(box: LinearLayout,key: String,s: org.json.JSONObject,base: GradientDrawable,id: String) {
         val token = Any()
