@@ -368,7 +368,13 @@ class InteractionTest {
                 waitUntil("Полностью непрозрачное фото не перекрашивается") {
                     var ok=false;screen.onActivity { editor ->
                         val d=(editor.body().parent as View).background
-                        if(d is android.graphics.drawable.LayerDrawable) { assertNear(Color.MAGENTA,sample(d));ok=true }
+                        if(d is android.graphics.drawable.LayerDrawable) {
+                            assertNear(Color.MAGENTA,sample(d))
+                            val heading=editor.views().filterIsInstance<EditText>().single { it.hint=="Название" }
+                            val strip=(heading.parent as View).background as android.graphics.drawable.ColorDrawable
+                            assertEquals(org.json.JSONObject().titleBand(editor.tints[2]),strip.color)
+                            ok=true
+                        }
                     };ok
                 }
                 screen.onActivity { it.click("Фон") };pressSheet("Прозрачность фото")
@@ -435,6 +441,69 @@ class InteractionTest {
                 }
             }
         } finally { device.removeMonitor(monitor); file.delete() }
+    }
+    @Test fun automaticTitleBandFollowsBaseWithPhotoInBothThemes() {
+        val folder=uid();val id=uid();val key=uid();val name="Полоса фото "+id.take(6)
+        db.create(Note(folder,"Фоны заголовков","",0),"",true)
+        db.create(Note(id,name,"Цвет и фото",0),folder)
+        val file=context.photoFile(key)
+        Bitmap.createBitmap(20,20,Bitmap.Config.ARGB_8888).apply { eraseColor(Color.MAGENTA) }.let { bitmap ->
+            file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) };bitmap.recycle()
+        }
+        try {
+            fun shade(base:Int):Int {
+                val light=Color.luminance(base)>.19
+                fun channel(n:Int)=if(light) n*78/100 else n+(255-n)*24/100
+                return Color.rgb(channel(Color.red(base)),channel(Color.green(base)),channel(Color.blue(base)))
+            }
+            data class Variant(val title:String,val color:Int,val opacity:Int,val bg:Int?=null,val end:Int?=null,val manual:Int?=null,val plain:Boolean=false)
+            val variants=listOf(
+                Variant("default/0",0,0),
+                Variant("solid/50",1,50),
+                Variant("solid/100",2,100),
+                Variant("gradient/100",3,100,Color.RED,Color.BLUE),
+                Variant("manual/50",4,50,Color.BLUE,Color.GREEN,Color.YELLOW),
+                Variant("plain/100",5,100,plain=true)
+            )
+            fun apply(v:Variant) {
+                val style=org.json.JSONObject().put("photo",key).put("photoOpacity",v.opacity)
+                v.bg?.let { style.put("bg",it) };v.end?.let { style.put("end",it) }
+                v.manual?.let { style.put("titleBg",it) };if(v.plain) style.put("plainTitle",true)
+                db.patch(listOf(id)) { ContentValues().apply { put("color",v.color);put("style",style.toString()) } }
+            }
+            fun expected(ctx:android.content.Context,v:Variant)=v.manual ?: if(v.plain) Color.TRANSPARENT else shade(v.bg ?: ctx.tints[v.color])
+            for(theme in listOf(1,2)) {
+                context.settings.edit().clear().putInt("theme",theme).putString("folder",folder).commit()
+                for(v in variants) {
+                    apply(v)
+                    context.settings.edit().remove("open").commit()
+                    ActivityScenario.launch<Editor>(Intent(context,Editor::class.java).putExtra("id",id)).use { screen ->
+                        waitUntil("Editor: theme $theme, ${v.title}") {
+                            var ok=false;screen.onActivity { editor ->
+                                val heading=editor.views().filterIsInstance<EditText>().single { it.hint=="Название" }
+                                val band=(heading.parent as View).background as? android.graphics.drawable.ColorDrawable
+                                val photoLoaded=v.opacity==0 || (editor.body().parent as View).background is android.graphics.drawable.LayerDrawable
+                                ok=heading.text.toString()==name && band?.color==expected(editor,v) && photoLoaded
+                            };ok
+                        }
+                    }
+                    context.settings.edit().remove("open").putString("folder",folder).commit()
+                    ActivityScenario.launch<Home>(Intent(context,Home::class.java)).use { screen ->
+                        waitUntil("Home: theme $theme, ${v.title}") {
+                            var ok=false;screen.onActivity { home ->
+                                val label=home.views().filterIsInstance<TextView>().firstOrNull { it.text.toString()==name }
+                                val band=(label?.parent as? View)?.background as? android.graphics.drawable.ColorDrawable
+                                val tile=((label?.parent as? View)?.parent as? View)?.background
+                                ok=band?.color==expected(home,v) && (v.opacity==0 || tile is android.graphics.drawable.LayerDrawable)
+                            };ok
+                        }
+                    }
+                    val card=db.cards().first { it.id==id }
+                    val saved=card.style.json()
+                    assertEquals(v.color,card.color);assertEquals(v.opacity,saved.photoOpacity());assertEquals(key,saved.getString("photo"))
+                }
+            }
+        } finally { file.delete() }
     }
     @Test fun holdToSelectTwoNotesAndMoveTogether() {
         val root=uid(); val target=uid(); val a=uid(); val b=uid()

@@ -10,11 +10,10 @@ import android.widget.*
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
-internal fun JSONObject.titleBand(base: Int, photo: Boolean = photoVisible()): Int {
+internal fun JSONObject.titleBand(base: Int): Int {
     if (has("titleBg")) return getInt("titleBg")
     if (optBoolean("plainTitle")) return Color.TRANSPARENT
-    if (photo) return Color.rgb(45,69,65)
-    // Keep the hue of the paper, with a visible step in lightness on either theme.
+    // Keep the selected paper hue in the automatic title band, independent of photo opacity.
     val light=Color.luminance(base)>.19
     fun shade(n: Int) = if (light) n*78/100 else n+(255-n)*24/100
     return Color.rgb(shade(Color.red(base)),shade(Color.green(base)),shade(Color.blue(base)))
