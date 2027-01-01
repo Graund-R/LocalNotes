@@ -81,6 +81,7 @@ class Editor : Desk() {
         typing.color=if (settings.contains("ink_$noteId")) settings.getInt("ink_$noteId",0) else null
         typing.automatic=settings.getBoolean("autoInk_$noteId",false)
         body.photoChanged={ edited() }
+        body.listRestored={ photos();edited() }
         body.photoOptions={ photoMenu(it) }
         count = label("",13,muted).apply { setPadding(dp(20),dp(6),dp(20),dp(8)) }
         root.addView(count)
@@ -242,7 +243,8 @@ class Editor : Desk() {
             tile.colors=intArrayOf(bg,style.getInt("end"))
         }
         document.background=tile
-        val fg=style.optInt("fg",if (style.has("bg")) contrast(bg) else ink)
+        val fg=style.backgroundInk(bg,ink)
+        body.photoTextShadow(style.backgroundShadow(bg,fg),fg)
         body.setTextColor(fg)
         body.setHintTextColor(fg and 0x00ffffff or 0x99000000.toInt())
         body.highlightColor=fg and 0x00ffffff or 0x55000000
@@ -251,6 +253,7 @@ class Editor : Desk() {
         strip.setBackgroundColor(band)
         val titleColor=style.titleInk(band,fg)
         heading.setTextColor(titleColor)
+        heading.photoTextShadow(style.photoVisible() && band==Color.TRANSPARENT,titleColor)
         heading.setHintTextColor(titleColor and 0x00ffffff or 0x99000000.toInt())
         heading.setCompoundDrawables(null,null,null,null)
         heading.compoundDrawablePadding=dp(8)
@@ -264,24 +267,14 @@ class Editor : Desk() {
             }
         }
         val photo=style.optString("photo")
-        if (photo.isNotEmpty()) Photos.load(this,photo,1200) { bitmap ->
+        if (style.photoVisible()) Photos.load(this,photo,1200) { bitmap ->
             if (bitmap!=null && document.background===tile) {
                 document.background=photoLayers(tile,bitmap,style)
             }
         }
     }
     private fun chooseBackground() {
-        backgroundMenu(cardStyle,tints[color],heading.text.toString(),text.take(240).toString().replace(OBJECT,""),::changeBackground, { imagePicker(4) }, if (cardStyle.has("photo")) {
-            { choice("Яркость фона",listOf("Светлее на 50 %","Светлее на 25 %","Без наложения","Темнее на 25 %","Темнее на 50 %","Темнее на 75 %")) { index ->
-                save()
-                mutate("Яркость изменена",{
-                    patch(listOf(noteId)) { c ->
-                        val style=c.style.json().put("dim",(index-2)*64).put("fg",if (index<2) Color.BLACK else Color.WHITE)
-                        android.content.ContentValues().apply { put("style",style.toString()) }
-                    }
-                })
-            } }
-        } else null)
+        backgroundMenu(cardStyle,tints[color],heading.text.toString(),text.take(240).toString().replace(OBJECT,""),::changeBackground, { imagePicker(4) })
     }
     private fun changeBackground(values: android.content.ContentValues) {
         if (revision==0L && intent.getStringExtra("id")==null) edited()
@@ -498,14 +491,15 @@ class Editor : Desk() {
                 9 -> choice("Размер",listOf("75 %","100 %","125 %","150 %","200 %")) { mark(RelativeSizeSpan(listOf(.75f,1f,1.25f,1.5f,2f)[it])) }
                 10 -> prompt("Адрес","https://") { mark(URLSpan(it)) }
                 in 11..13 -> mark(AlignmentSpan.Standard(listOf(Layout.Alignment.ALIGN_NORMAL,Layout.Alignment.ALIGN_CENTER,Layout.Alignment.ALIGN_OPPOSITE)[i-11]))
-                in 14..17 -> {
+                14,15 -> convertList(if (i==14) "bullet" else "number")
+                16,17 -> {
                     val starts = mutableListOf(a)
                     for (pos in a until b) if (text[pos]=='\n') starts.add(pos+1)
                     for (n in starts.indices.reversed()) {
                         val pos = starts[n]
                         if (i==17) {
                             if (pos+2<=text.length && text.subSequence(pos,pos+2).toString()=="  ") text.delete(pos,pos+2)
-                        } else text.insert(pos,when (i) { 14 -> "• "; 15 -> "${n+1}. "; else -> "  " })
+                        } else text.insert(pos,"  ")
                     }
                 }
                 else -> {
@@ -705,12 +699,20 @@ class Editor : Desk() {
             }
         }
     }
+    private fun convertList(kind: String,subitem: Boolean=false) {
+        body.requestFocus()
+        val previous=typing.enabled
+        typing.enabled=false
+        try { body.listSelection(kind,subitem) } finally { typing.enabled=previous }
+        photos()
+    }
     private fun checks() {
         val items = Regex("(?m)^[ \\t]*[☐☑]").findAll(text.toString()).map { it.range.last }.toList()
         val done = items.filter { text[it]=='☑' }
         choice("Выполнено · ${done.size} из ${items.size}",listOf("Добавить пункт","Добавить подпункт","Сбросить отметки","Скрыть выполненные в блоках","Перенести строку вверх","Перенести строку вниз")) { mode ->
             when (mode) {
-                0,1 -> insert((if (start>0 && text[start-1]!='\n') "\n" else "") + if (mode==0) "☐ " else "    ☐ ")
+                0,1 -> if (start!=end) convertList("check",mode==1)
+                    else insert((if (start>0 && text[start-1]!='\n') "\n" else "") + if (mode==0) "☐ " else "    ☐ ")
                 2 -> done.forEach { text.replace(it,it+1,"☐") }
                 3 -> done.asReversed().forEach { pos ->
                     val stop = text.indexOf('\n',pos).let { if (it<0) text.length else it }

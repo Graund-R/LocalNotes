@@ -444,13 +444,13 @@ class Home : Desk() {
             box.outlineProvider=ViewOutlineProvider.BACKGROUND
             val s = item.style.json()
             val bg = s.optInt("bg",tints[item.color])
-            val fg = s.optInt("fg",if (s.has("bg")) contrast(bg) else ink)
+            val fg = s.backgroundInk(bg,ink)
             val tile = panel(bg,18)
             if (s.has("end")) { tile.orientation = GradientDrawable.Orientation.TL_BR; tile.colors = intArrayOf(bg,s.getInt("end")) }
             if (item.id in selected) tile.setStroke(dp(3),contrast(bg))
             box.background = tile
             val key = s.optString("photo")
-            if (key.isNotEmpty()) backgroundPhoto(box,key,s,tile,item.id)
+            if (s.photoVisible()) backgroundPhoto(box,key,s,tile,item.id)
             val band=s.titleBand(bg)
             val titleColor=s.titleInk(band,fg)
             val top = row().apply {
@@ -471,6 +471,7 @@ class Home : Desk() {
             top.fill(label("",if (density>2) 17 else 21,titleColor).apply {
                 text = highlight(listOf(prefix,item.title.ifBlank { "Без названия" }).filter { it.isNotBlank() }.joinToString(" "))
                 serif(); maxLines = 3; ellipsize = TextUtils.TruncateAt.END
+                photoTextShadow(s.photoVisible() && band==Color.TRANSPARENT,titleColor)
             })
             top.addView(cardMenu(item,titleColor))
             box.addView(top,-1,-2)
@@ -490,6 +491,7 @@ class Home : Desk() {
                 }
                 if (text.isNotBlank()) {
                     val previewText=label("",15,fg).apply {
+                        photoTextShadow(s.backgroundShadow(bg,fg),fg)
                         this.text = highlight(text); maxLines = s.optInt("lines",if (density==1) 4 else 9)
                         ellipsize = TextUtils.TruncateAt.END; setPadding(0,dp(9),0,0)
                     }
@@ -510,16 +512,11 @@ class Home : Desk() {
                         }
                     }
                 }
-                if (checks.isNotEmpty() && preview!=1 && preview!=3 && selected.isEmpty() && page==NORMAL) {
-                    val next = checks.indexOfFirst { '☐' in it }
-                    content.addView(action(if (next<0) "☑ Все" else "☐ Отметить","Отметить пункт") {
-                        choice("Чек-лист",checks) { index -> toggleCheck(item,index) }
-                    }.apply { setTextColor(fg); setPadding(0,0,0,0) })
-                }
+
             }
-            if (item.tags.isNotEmpty()) content.addView(label(item.tags,13,fg).apply { setPadding(0,dp(9),0,0) })
+            if (item.tags.isNotEmpty()) content.addView(label(item.tags,13,fg).apply { photoTextShadow(s.backgroundShadow(bg,fg),fg); setPadding(0,dp(9),0,0) })
             if (!s.optBoolean("hide")) content.addView(label(if (item.folder) "Внутри · ${all.count { it.parent == item.id && it.state==NORMAL }}" else DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.changed)),12,fg).apply {
-                alpha = 0.72f; setPadding(0,dp(14),0,0)
+                photoTextShadow(s.backgroundShadow(bg,fg),fg); alpha = 0.72f; setPadding(0,dp(14),0,0)
             })
         }
     }
@@ -619,7 +616,7 @@ class Home : Desk() {
                 spot.addView(photo,-1,-2)
                 Photos.load(this,key,420) { photo.setImageBitmap(it) }
             }
-            spot.addView(label("",15,fg).apply { text=highlight(value); maxLines=style.optInt("lines",9); ellipsize=TextUtils.TruncateAt.END })
+            spot.addView(label("",15,fg).apply { text=highlight(value); photoTextShadow(style.backgroundShadow(style.optInt("bg",tints[card.color]),fg),fg); maxLines=style.optInt("lines",9); ellipsize=TextUtils.TruncateAt.END })
         }
     }
     private fun highlight(text: CharSequence): CharSequence {
@@ -757,14 +754,11 @@ class Home : Desk() {
     }
     private fun customize(ids: List<String>, card: Card) {
         val current = card.style.json()
-        val options=linkedMapOf(4 to "Свет и тень",11 to "Масштаб и положение фона",5 to "Цвет текста",6 to "Иконка",
+        val options=linkedMapOf(11 to "Масштаб и положение фона",5 to "Цвет текста",6 to "Иконка",
             7 to "Предпросмотр",8 to "Высота в строках",9 to "Дата и счётчик",10 to "Сбросить оформление")
-        if (!current.has("photo")) { options.remove(4); options.remove(11) }
+        if (!current.has("photo")) options.remove(11)
         choice("Карточка",options.values.toList()) { which ->
             when (options.keys.elementAt(which)) {
-                4 -> choice("Свет и тень",listOf("Светлее на 50 %","Светлее на 25 %","Без наложения","Темнее на 25 %","Темнее на 50 %","Темнее на 75 %")) { value ->
-                    style(ids) { put("dim",(value-2)*64); put("fg",if (value<2) Color.BLACK else Color.WHITE) }
-                }
                 5 -> palette { color -> style(ids) { put("fg",color) } }
                 6 -> prompt("Иконка или эмодзи",current.optString("icon")) { icon -> style(ids) { put("icon",icon) } }
                 7 -> choice("Предпросмотр",listOf("Начало","Только название","Чек-лист","Прогресс","Фрагмент текста")) { mode ->

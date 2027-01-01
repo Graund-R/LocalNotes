@@ -10,7 +10,7 @@ import android.widget.*
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
-internal fun JSONObject.titleBand(base: Int, photo: Boolean = has("photo")): Int {
+internal fun JSONObject.titleBand(base: Int, photo: Boolean = photoVisible()): Int {
     if (has("titleBg")) return getInt("titleBg")
     if (optBoolean("plainTitle")) return Color.TRANSPARENT
     if (photo) return Color.rgb(45,69,65)
@@ -53,16 +53,20 @@ internal fun Context.gradientEditor(style: JSONObject, base: Int, title: String,
     preview.addView(body,-1,-2)
     val chips=Array(2) { label("",14).apply { gravity=Gravity.CENTER; minHeight=dp(38) } }
     val bars=Array(2) { Array(3) { SeekBar(this) } }
+    var image: android.graphics.Bitmap?=null
     fun refresh() {
-        preview.background=panel(colors[0],16).apply {
+        val tile=panel(colors[0],16).apply {
             orientation=GradientDrawable.Orientation.TL_BR
             this.colors=colors.copyOf()
         }
-        val inkColor=contrast(colors[0])
-        val band=style.titleBand(colors[0],false)
+        val config=JSONObject(style.toString()).put("bg",colors[0]).put("end",colors[1])
+        preview.background=image?.let { photoLayers(tile,it,config) } ?: tile
+        val inkColor=config.backgroundInk(colors[0],ink)
+        val band=config.titleBand(colors[0])
         heading.setBackgroundColor(band)
         heading.setTextColor(style.titleInk(band,inkColor))
         body.setTextColor(inkColor)
+        body.photoTextShadow(config.backgroundShadow(colors[0],inkColor),inkColor)
         for (i in colors.indices) {
             chips[i].background=panel(colors[i],12)
             chips[i].text="#%06X".format(colors[i] and 0xffffff)
@@ -123,4 +127,5 @@ internal fun Context.gradientEditor(style: JSONObject, base: Int, title: String,
         setLayout(minOf(resources.displayMetrics.widthPixels-dp(20),dp(540)),ViewGroup.LayoutParams.WRAP_CONTENT)
     }
     dialog.show()
+    if (style.photoVisible()) Photos.load(this,style.optString("photo"),500) { bitmap -> if (dialog.isShowing) { image=bitmap;refresh() } }
 }

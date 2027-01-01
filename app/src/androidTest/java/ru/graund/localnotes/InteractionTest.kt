@@ -9,6 +9,7 @@ import android.graphics.PointF
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.text.Spanned
 import android.provider.MediaStore
 import android.view.*
 import android.view.accessibility.AccessibilityNodeInfo
@@ -84,6 +85,28 @@ class InteractionTest {
                 (it.text?.toString()==name || it.contentDescription?.toString()==name) && it.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             }
         }
+    }
+    private fun setOpacity(value:Int) {
+        waitUntil("Не удалось установить прозрачность") {
+            val root=device.uiAutomation.rootInActiveWindow ?: return@waitUntil false
+            root.findAccessibilityNodeInfosByText("Непрозрачность фото").firstOrNull {
+                it.contentDescription=="Непрозрачность фото"
+            }?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,android.os.Bundle().apply {
+                putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE,value.toFloat())
+            })==true
+        }
+    }
+    private fun sample(drawable: android.graphics.drawable.Drawable): Int {
+        val image=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888)
+        val old=android.graphics.Rect(drawable.bounds)
+        drawable.setBounds(0,0,32,32)
+        drawable.draw(android.graphics.Canvas(image))
+        drawable.bounds=old
+        val pixel=image.getPixel(16,16);image.recycle();return pixel
+    }
+    private fun assertNear(expected:Int,actual:Int) {
+        for (f in listOf<(Int)->Int>({ Color.red(it) },{ Color.green(it) },{ Color.blue(it) }))
+            assertTrue("Ожидается ${expected.toUInt().toString(16)}, получено ${actual.toUInt().toString(16)}",kotlin.math.abs(f(expected)-f(actual))<=4)
     }
     @Test fun enterContinuesAndEndsLists() {
         ActivityScenario.launch<Editor>(Intent(context,Editor::class.java).putExtra("id",uid())).use { screen ->
@@ -272,7 +295,9 @@ class InteractionTest {
         assertEquals("Блок\nНовая. Первая строка",Documents.plain(note))
     }
     @Test fun insertPhotoChangeCoverAndResetFromEditor() {
-        val id=uid()
+        val id=uid();val folder=uid();val name="Фотофон "+id.take(6)
+        db.create(Note(folder,"Фоны","",0),"",true)
+        db.create(Note(id,name,"",0),folder)
         val file=File(context.cacheDir,uid()+".png")
         val bitmap=Bitmap.createBitmap(900,600,Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(Color.MAGENTA)
@@ -317,9 +342,11 @@ class InteractionTest {
                     assertTrue(tag.info.getInt("scale") in 15..79)
                     editor.click("Фон")
                 }
+                pressSheet("Песок")
+                waitUntil("Базовый цвет не сохранился") { db.cards().first { it.id==id }.color==1 }
+                screen.onActivity { it.click("Фон") }
                 pressSheet("Фото из галереи")
                 waitUntil("Фон не сохранился") { db.cards().firstOrNull { it.id==id }?.style?.json()?.has("photo")==true }
-                file.delete()
                 val key=db.cards().first { it.id==id }.style.json().getString("photo")
                 assertNotNull(context.bitmap(key,200))
                 screen.recreate()
@@ -336,9 +363,76 @@ class InteractionTest {
                 screen.onActivity { it.click("Фон") }
                 pressSheet("Небо")
                 waitUntil("Цвет не заменил фото") {
-                    db.cards().firstOrNull { it.id==id }?.let { it.color==2 && !it.style.json().has("photo") }==true
+                    db.cards().firstOrNull { it.id==id }?.let { it.color==2 && it.style.json().optString("photo")==key && it.style.json().photoOpacity()==100 }==true
                 }
+                waitUntil("Полностью непрозрачное фото не перекрашивается") {
+                    var ok=false;screen.onActivity { editor ->
+                        val d=(editor.body().parent as View).background
+                        if(d is android.graphics.drawable.LayerDrawable) { assertNear(Color.MAGENTA,sample(d));ok=true }
+                    };ok
+                }
+                screen.onActivity { it.click("Фон") };pressSheet("Прозрачность фото")
+                setOpacity(50);pressSheet("Применить")
+                waitUntil("Прозрачность не записана") { db.cards().first { it.id==id }.style.json().photoOpacity()==50 }
+                screen.recreate();idle()
+                waitUntil("Полупрозрачное фото не восстановлено") {
+                    var ok=false;screen.onActivity { editor ->
+                        val d=(editor.body().parent as View).background
+                        if(d is android.graphics.drawable.LayerDrawable) {
+                            val bg=editor.tints[2]
+                            assertNear(Color.rgb((Color.red(bg)+255)/2,Color.green(bg)/2,(Color.blue(bg)+255)/2),sample(d));ok=true
+                        }
+                    };ok
+                }
+                screen.onActivity { it.click("Фон") };pressSheet("Убрать фото")
+                waitUntil("Фото удалено, цвет сохранён") { db.cards().first { it.id==id }.let { it.color==2 && !it.style.json().has("photo") } }
+                screen.onActivity { it.click("Фон") };pressSheet("Фото из галереи")
+                waitUntil("Фото повторно не записано") { db.cards().first { it.id==id }.style.json().has("photo") }
+                screen.onActivity { it.click("Фон") };pressSheet("Сбросить цвет фона")
+                waitUntil("Сброс цвета удалил фото") { db.cards().first { it.id==id }.let { it.color==0 && it.style.json().has("photo") } }
                 assertEquals("А"+OBJECT+"Б",db.read(id)!!.body)
+            }
+            context.settings.edit().putString("folder",folder).putInt("theme",1).remove("open").commit()
+            ActivityScenario.launch<Home>(Intent(context,Home::class.java)).use { screen ->
+                waitUntil("Фото на карточке") {
+                    var ok=false;screen.onActivity { home ->
+                        val title=home.views().filterIsInstance<TextView>().firstOrNull { it.text.toString()==name }
+                        val d=((title?.parent as? View)?.parent as? View)?.background
+                        if(d is android.graphics.drawable.LayerDrawable) { assertNear(Color.MAGENTA,sample(d));ok=true }
+                    };ok
+                }
+                screen.onActivity { it.click("Действия · "+name) };pressSheet("Фон карточки");pressSheet("Прозрачность фото")
+                setOpacity(0);pressSheet("Применить")
+                waitUntil("Фото скрыто, но не удалено") { db.cards().first { it.id==id }.style.json().let { it.has("photo") && it.photoOpacity()==0 } }
+                waitUntil("Остался базовый светлый фон") {
+                    var ok=false;screen.onActivity { home ->
+                        val title=home.views().filterIsInstance<TextView>().firstOrNull { it.text.toString()==name }
+                        val d=((title?.parent as? View)?.parent as? View)?.background
+                        if(d is android.graphics.drawable.GradientDrawable) { assertNear(home.tints[0],sample(d));ok=true }
+                    };ok
+                }
+            }
+            context.settings.edit().putString("folder",folder).putInt("theme",2).remove("open").commit()
+            ActivityScenario.launch<Home>(Intent(context,Home::class.java)).use { screen ->
+                waitUntil("Тёмная тема сохраняет базу") {
+                    var ok=false;screen.onActivity { home ->
+                        val title=home.views().filterIsInstance<TextView>().firstOrNull { it.text.toString()==name }
+                        val d=((title?.parent as? View)?.parent as? View)?.background
+                        if(d is android.graphics.drawable.GradientDrawable) { assertNear(home.tints[0],sample(d));ok=true }
+                    };ok
+                }
+                screen.onActivity { it.click("Действия · "+name) };pressSheet("Фон карточки");pressSheet("Прозрачность фото")
+                setOpacity(50);pressSheet("Применить")
+                waitUntil("Полупрозрачное фото в тёмной теме") {
+                    var ok=false;screen.onActivity { home ->
+                        val title=home.views().filterIsInstance<TextView>().firstOrNull { it.text.toString()==name }
+                        val d=((title?.parent as? View)?.parent as? View)?.background
+                        if(d is android.graphics.drawable.LayerDrawable) {
+                            val bg=home.tints[0]
+                            assertNear(Color.rgb((Color.red(bg)+255)/2,Color.green(bg)/2,(Color.blue(bg)+255)/2),sample(d));ok=true
+                        }
+                    };ok
+                }
             }
         } finally { device.removeMonitor(monitor); file.delete() }
     }
@@ -410,6 +504,8 @@ class InteractionTest {
                 val field=it.body(); val span=field.text.getSpans(2,5,android.text.style.ForegroundColorSpan::class.java).single()
                 assertEquals(Color.parseColor("#305BD8"),span.foregroundColor)
                 assertEquals(2,field.selectionStart); assertEquals(5,field.selectionEnd)
+                field.text.setSpan(android.text.style.StrikethroughSpan(),8,12,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                assertTrue(field.tapped(6,0f,0f));assertEquals("☐ Чай\n☑ Хлеб",field.text.toString())
             }
         }
         idle()
@@ -418,16 +514,126 @@ class InteractionTest {
             waitUntil("Цвет чек-листа не показан на карточке") {
                 var found=false
                 screen.onActivity { home ->
-                    val preview=home.views().filterIsInstance<TextView>().firstOrNull { it.text.toString()=="☐ Чай\n☐ Хлеб" }?.text as? android.text.Spanned
+                    val preview=home.views().filterIsInstance<TextView>().firstOrNull { it.text.toString()=="☐ Чай\n☑ Хлеб" }?.text as? android.text.Spanned
+                    assertFalse(home.views().filterIsInstance<Button>().any { it.text.toString().contains("Отметить") || it.contentDescription=="Отметить пункт" })
                     found=preview?.getSpans(2,5,android.text.style.ForegroundColorSpan::class.java)?.any {
                         it.foregroundColor==Color.parseColor("#305BD8")
-                    } == true
+                    } == true && preview.getSpans(8,12,android.text.style.StrikethroughSpan::class.java).isNotEmpty()
                 }
                 found
             }
         }
     }
 
+    @Test fun selectedParagraphsBecomeSeparateItemsWithoutLosingMarks() {
+        val id=uid();val key=uid()
+        val file=context.photoFile(key)
+        Bitmap.createBitmap(20,20,Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }.let { image ->
+            file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG,100,it) };image.recycle()
+        }
+        try {
+            val original="До\nАльфа\n\n☑ Бета\nГамма "+OBJECT+"\n2027. год\nПосле"
+            var originalMarks=""
+            ActivityScenario.launch<Editor>(Intent(context,Editor::class.java).putExtra("id",id)).use { screen ->
+                idle()
+                screen.onActivity { editor ->
+                    val field=editor.body();field.setText(original)
+                    val a=original.indexOf("Альфа");val b=original.indexOf("Бета");val photo=original.indexOf(OBJECT)
+                    field.text.setSpan(android.text.style.ForegroundColorSpan(Color.RED),a,a+5,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    field.text.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD),b,b+4,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    field.text.setSpan(Tag(org.json.JSONObject().put("k","photo").put("id",uid()).put("file",key).put("name","Объект")),photo,photo+1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    originalMarks=Documents.encode(field.text)
+                    field.setSelection(a+2,original.indexOf("год")+1)
+                    editor.click("Чек-лист")
+                }
+                pressSheet("Добавить пункт")
+                val checked="До\n☐ Альфа\n☐ \n☑ Бета\n☐ Гамма "+OBJECT+"\n☐ 2027. год\nПосле"
+                screen.onActivity { editor ->
+                    val field=editor.body(); assertEquals(checked,field.text.toString())
+                    val a=checked.indexOf("Альфа");val b=checked.indexOf("Бета")
+                    assertTrue(field.text.getSpans(a,a+5,android.text.style.ForegroundColorSpan::class.java).any { it.foregroundColor==Color.RED })
+                    assertTrue(field.text.getSpans(b,b+4,android.text.style.StyleSpan::class.java).any { it.style==android.graphics.Typeface.BOLD })
+                    val afterMarks=Documents.encode(field.text)
+                    fun stable(marks:String)=marks.marks().map { it.toString() }.sorted()
+                    assertTrue(field.onTextContextMenuItem(android.R.id.undo))
+                    assertEquals(original,field.text.toString());assertEquals(stable(originalMarks),stable(Documents.encode(field.text)))
+                    assertEquals(key,field.text.getSpans(0,field.length(),Tag::class.java).single().info.getString("file"))
+                    assertTrue(field.onTextContextMenuItem(android.R.id.redo))
+                    assertEquals(checked,field.text.toString());assertEquals(stable(afterMarks),stable(Documents.encode(field.text)))
+                    field.setSelection(checked.indexOf("☐"),checked.indexOf("После"))
+                    editor.click("Формат текста")
+                }
+                pressSheet("• Список")
+                val bulleted="До\n• Альфа\n• \n• Бета\n• Гамма "+OBJECT+"\n• 2027. год\nПосле"
+                screen.onActivity { editor ->
+                    val field=editor.body();assertEquals(bulleted,field.text.toString())
+                    field.setSelection(bulleted.indexOf("•"),bulleted.indexOf("После"))
+                    editor.click("Формат текста")
+                }
+                pressSheet("1. Список")
+                val numbered="До\n1. Альфа\n2. \n3. Бета\n4. Гамма "+OBJECT+"\n5. 2027. год\nПосле"
+                screen.onActivity { editor ->
+                    val field=editor.body();assertEquals(numbered,field.text.toString())
+                    val a=numbered.indexOf("Альфа")
+                    assertTrue(field.text.getSpans(a,a+5,android.text.style.ForegroundColorSpan::class.java).any { it.foregroundColor==Color.RED })
+                    assertEquals(key,field.text.getSpans(0,field.length(),Tag::class.java).single().info.getString("file"))
+                }
+                waitUntil("Список не записан") { db.read(id)?.body==numbered }
+                screen.recreate();idle()
+                screen.onActivity { editor ->
+                    val field=editor.body();assertEquals(numbered,field.text.toString())
+                    val a=numbered.indexOf("Альфа")
+                    assertTrue(field.text.getSpans(a,a+5,android.text.style.ForegroundColorSpan::class.java).any { it.foregroundColor==Color.RED })
+                    assertEquals(key,field.text.getSpans(0,field.length(),Tag::class.java).single().info.getString("file"))
+                }
+            }
+            val source=requireNotNull(db.read(id));assertTrue(source.marks.contains("ink"))
+            val tempName=uid()+".db";val temp=Notes(context,tempName);val zip=File(context.cacheDir,uid()+".zip")
+            try {
+                temp.save(source);Backup.export(context,temp,Uri.fromFile(zip),false)
+                temp.save(source.copy(body="Изменён",marks=""));Backup.restore(context,temp,Uri.fromFile(zip))
+                assertEquals(source,temp.read(id));assertNotNull(context.bitmap(key,20))
+            } finally { temp.close();context.deleteDatabase(tempName);zip.delete() }
+        } finally { file.delete() }
+    }
+    @Test fun repeatedListUndoRedoRetainsChronologicalHistoryBeyondEight() {
+        val id=uid()
+        ActivityScenario.launch<Editor>(Intent(context,Editor::class.java).putExtra("id",id)).use { screen ->
+            idle()
+            screen.onActivity { editor ->
+                val field=editor.body()
+                field.setText("Альфа "+OBJECT+"\nБета")
+                val pos=field.text.indexOf(OBJECT)
+                field.text.setSpan(Tag(org.json.JSONObject().put("k","block").put("id",uid()).put("name","Объект").put("body","Содержимое").put("marks","")),pos,pos+1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                field.text.setSpan(android.text.style.ForegroundColorSpan(Color.RED),0,5,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                fun marks()=Documents.encode(field.text).marks().map { it.toString() }.sorted()
+                val states=mutableListOf(field.text.toString() to marks())
+                repeat(12) { i ->
+                    field.setSelection(0,field.length())
+                    field.listSelection(if(i%2==0) "check" else "bullet")
+                    states.add(field.text.toString() to marks())
+                }
+                for(i in 11 downTo 0) {
+                    assertTrue(field.onTextContextMenuItem(android.R.id.undo))
+                    assertEquals("Undo $i",states[i].first,field.text.toString())
+                    assertEquals("Undo marks $i",states[i].second,marks())
+                }
+                for(i in 1..12) {
+                    assertTrue(field.onTextContextMenuItem(android.R.id.redo))
+                    assertEquals("Redo $i",states[i].first,field.text.toString())
+                    assertEquals("Redo marks $i",states[i].second,marks())
+                }
+                // Normal typing after Undo must invalidate the rich redo branch, even if the
+                // user immediately deletes that character and returns to identical content.
+                assertTrue(field.onTextContextMenuItem(android.R.id.undo))
+                val before=field.text.toString();val beforeMarks=marks()
+                field.text.append("я");field.text.delete(field.length()-1,field.length())
+                field.onTextContextMenuItem(android.R.id.redo)
+                assertEquals(before,field.text.toString());assertEquals(beforeMarks,marks())
+
+            }
+        }
+    }
     @Test fun titleImageFromGalleryPersistsWithoutChangingBackground() {
         val folder=uid(); val id=uid(); val name="Ярлык "+id.take(6)
         db.create(Note(folder,"Ярлыки","",0),"",true)
