@@ -12,9 +12,20 @@ import org.json.JSONObject
 internal object Backup {
     private val tables = listOf("notes","chunks","marks","history","revisions","deletion")
     fun export(ctx: Context, store: Notes, uri: Uri, textOnly: Boolean) {
+        if (!textOnly) {
+            val temp=File.createTempFile("manual-backup-",".zip",ctx.cacheDir)
+            try {
+                write(ctx,store,temp.outputStream())
+                temp.inputStream().use { inspect(it) }
+                val expected=fileDigest(temp)
+                requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use { out -> temp.inputStream().use { it.copyTo(out) } }
+                val observed=requireNotNull(ctx.contentResolver.openInputStream(uri)).use { streamDigest(it) }
+                check(expected.contentEquals(observed)) { "Выбранный ZIP не прошёл проверку записи" }
+            } finally { temp.delete() }
+            return
+        }
         val output = requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt"))
-        if (!textOnly) write(ctx,store,output)
-        else ZipOutputStream(output.buffered()).use { zip ->
+        ZipOutputStream(output.buffered()).use { zip ->
             store.cards(includeAll=true).filter { !it.folder && it.state!=PURGE }.forEachIndexed { index,c ->
                 val safe = c.title.take(70).replace(Regex("[^\\p{L}\\p{N} _.-]"),"_")
                 zip.putNextEntry(ZipEntry("${index+1} - $safe.txt"))
@@ -100,9 +111,10 @@ internal object Backup {
             android.os.Handler(android.os.Looper.getMainLooper()).post { Changes.active?.recreate() }
         }
     }
-    private fun fileDigest(file: File): ByteArray = file.inputStream().use { input ->
+    private fun fileDigest(file: File): ByteArray = file.inputStream().use { streamDigest(it) }
+    private fun streamDigest(input: InputStream): ByteArray {
         val md=java.security.MessageDigest.getInstance("SHA-256");val buffer=ByteArray(32768)
-        while(true) { val n=input.read(buffer);if(n<0) break;if(n>0) md.update(buffer,0,n) };md.digest()
+        while(true) { val n=input.read(buffer);if(n<0) break;if(n>0) md.update(buffer,0,n) }; return md.digest()
     }
     private fun load(ctx: Context,store: Notes,source: InputStream) {
         val stage = File(ctx.cacheDir,uid()).apply { mkdirs() }

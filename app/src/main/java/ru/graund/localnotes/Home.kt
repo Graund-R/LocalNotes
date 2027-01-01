@@ -814,6 +814,9 @@ class Home : Desk() {
                         notice("ZIP записан и проверен: ${copy.document.name} · ${copy.size} Б · ${ExternalBackups.date(copy.time)} · ${copy.location}")
                     }
                 }
+                if (ExternalBackups.prefs(context).contains("lastUri")) option("Проверить последнюю копию",dialog) {
+                    work({ ExternalBackups.verifyLast(this@Home) }) { notice(it) }
+                }
                 option(if (ExternalBackups.auto(context)) "Выключить автокопии" else "Включить автокопии",dialog) {
                     val enable=!ExternalBackups.auto(this@Home)
                     fun change()=work({ ExternalBackups.enable(this@Home,enable) }) {
@@ -863,7 +866,7 @@ class Home : Desk() {
                 val ids = photoTargets
                 work({ copyPhoto(uri) }) { key -> style(ids) { put("titlePhoto",key) } }
             }
-            30,32 -> work({ Backup.export(this,store,uri,code==32) }) { notice("Файл сохранён") }
+            30,32 -> work({ Backup.export(this,store,uri,code==32) }) { notice(if(code==30) "ZIP записан и проверен чтением" else "Файл сохранён") }
             31 -> inspectAndRestore(uri,"выбранная копия")
             34 -> work({ ExternalBackups.choose(this,uri,data?.flags ?: 0) }) {
                 backupStatus.text=ExternalBackups.status(this)

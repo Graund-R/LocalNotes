@@ -138,6 +138,20 @@ internal object ExternalBackups {
             throw e
         }
     }
+    fun verifyLast(ctx: Context, testDestination: BackupDestination? = null): String {
+        val p=prefs(ctx)
+        try {
+            val dest=testDestination ?: destination(ctx)
+            val uri=requireNotNull(p.getString("lastUri",null)) { "Проверенная внешняя копия ещё не создана" }
+            val doc=requireNotNull(dest.list().firstOrNull { it.uri==uri }) { "Последний внешний ZIP не найден" }
+            val observed=dest.input(doc).use { hash(it) }
+            check(observed.first==p.getLong("lastSize",-1) && observed.second==p.getString("lastSha",null)) { "Последний внешний ZIP изменился или повреждён" }
+            p.edit().remove("error").apply()
+            return "ZIP найден и повторно проверен: ${doc.name} · ${observed.first} Б · ${dest.location}"
+        } catch(e: Exception) {
+            p.edit().putString("error",e.message ?: "ZIP не прошёл проверку").apply();throw e
+        }
+    }
     internal fun writeTo(ctx: Context, store: Notes, dest: BackupDestination, automatic: Boolean): ExternalCopy {
         val time=System.currentTimeMillis()
         val name="LocalNotes-${if (automatic) "auto" else "backup"}-${stamp(time)}-${UUID.randomUUID().toString().take(8)}.zip"

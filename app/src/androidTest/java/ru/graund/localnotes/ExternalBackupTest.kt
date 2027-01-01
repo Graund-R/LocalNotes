@@ -96,6 +96,11 @@ class ExternalBackupTest {
         assertEquals(9,folder.listFiles()!!.count { it.name.startsWith("LocalNotes-auto-") })
         assertEquals("foreign",unrelated.readText());assertTrue(File(Uri.parse(manual.document.uri).path!!).exists())
         assertNull(ExternalBackups.write(context,db,true,fake));assertEquals(64,prefs.getString("lastSha","")!!.length)
+        assertTrue(ExternalBackups.verifyLast(context,fake).contains("повторно проверен"))
+        val last=File(Uri.parse(prefs.getString("lastUri",null)).path!!);last.delete()
+        assertTrue(runCatching { ExternalBackups.verifyLast(context,fake) }.isFailure)
+        assertTrue(prefs.getString("error","")!!.contains("не найден"))
+        assertTrue(File(Uri.parse(manual.document.uri).path!!).exists())
     }
     @Test fun rejectedOrRevokedFolderDoesNotSetUpOrClaimSuccess() = withStore { db,_ ->
         val cloud=Uri.parse("content://com.example.cloud/tree/documents")
