@@ -441,13 +441,13 @@ class Home : Desk() {
             }
             val iconKey=s.optString("titlePhoto")
             if (iconKey.isNotEmpty()) {
-                val icon=ImageView(this).apply {
+                val icon=ImageView(this@Home).apply {
                     contentDescription="Картинка заголовка · ${item.title}"
                     scaleType=ImageView.ScaleType.CENTER_CROP
                     background=panel(band,6); clipToOutline=true
                 }
                 top.addView(icon,LinearLayout.LayoutParams(dp(32),dp(32)).apply { marginEnd=dp(8) })
-                Photos.load(this,iconKey,96) { bitmap -> if (bitmap!=null) icon.setImageBitmap(bitmap) }
+                Photos.load(this@Home,iconKey,96) { bitmap -> if (bitmap!=null) icon.setImageBitmap(bitmap) }
             }
             val prefix = s.optString("icon","")
             top.fill(label("",if (density>2) 17 else 21,titleColor).apply {
