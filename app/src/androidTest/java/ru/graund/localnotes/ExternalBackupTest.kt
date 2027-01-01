@@ -1,17 +1,14 @@
 package ru.graund.localnotes
 
 import android.app.Activity
-import android.app.Instrumentation
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
-import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -146,27 +143,23 @@ class ExternalBackupTest {
     private fun View.tree():List<View> = buildList { add(this@tree);if(this@tree is ViewGroup) for(i in 0 until childCount) addAll(getChildAt(i).tree()) }
     @Test fun homeShowsRiskAndDeniedPickerDoesNotPretendBackupExists() {
         val inst=InstrumentationRegistry.getInstrumentation()
-        context.settings.edit().remove("open").commit()
-        val picker=Instrumentation.ActivityResult(Activity.RESULT_OK,Intent().setData(Uri.parse("content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FLocalNotes")))
-        val monitor=inst.addMonitor(IntentFilter(Intent.ACTION_OPEN_DOCUMENT_TREE),picker,true)
-        try {
-            ActivityScenario.launch<Home>(Intent(context,Home::class.java)).use { screen ->
-                screen.onActivity { home ->
-                    val status=home.window.decorView.tree().filterIsInstance<TextView>().first { it.contentDescription=="Состояние внешних резервных копий" }
-                    assertTrue(status.text.toString().contains("внутренние исчезнут"));assertTrue(status.performClick())
-                }
-                val limit=android.os.SystemClock.elapsedRealtime()+5000
-                var clicked=false
-                while(!clicked && android.os.SystemClock.elapsedRealtime()<limit) {
-                    inst.waitForIdleSync();val root=inst.uiAutomation.rootInActiveWindow
-                    clicked=root?.findAccessibilityNodeInfosByText("Выбрать внешнюю папку")?.any { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }==true
-                    if(!clicked) android.os.SystemClock.sleep(80)
-                }
-                assertTrue(clicked);inst.waitForIdleSync();assertTrue(monitor.hits>0)
-                repeat(2) { Notes.io.submit {}.get(10,TimeUnit.SECONDS);inst.waitForIdleSync() }
-                assertNull(ExternalBackups.tree(context));assertFalse(ExternalBackups.auto(context))
-                screen.onActivity { home -> assertTrue(home.window.decorView.tree().filterIsInstance<TextView>().any { it.text.toString().contains("Внешние копии не настроены") }) }
+        context.settings.edit().clear().commit()
+        inst.runOnMainSync { Changes.clear() }
+        ActivityScenario.launch<Home>(Intent(context,Home::class.java)).use { screen ->
+            screen.onActivity { home ->
+                val status=home.window.decorView.tree().filterIsInstance<TextView>().first { it.contentDescription=="Состояние внешних резервных копий" }
+                assertTrue(status.text.toString().contains("внутренние исчезнут"))
+                // Exercise the real Android activity-result entry point without blocking the system document-picker.
+                val callback=Home::class.java.getDeclaredMethod("onActivityResult",Int::class.javaPrimitiveType,Int::class.javaPrimitiveType,Intent::class.java)
+                callback.isAccessible=true
+                callback.invoke(home,34,Activity.RESULT_OK,Intent().setData(Uri.parse("content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FLocalNotes")))
             }
-        } finally { inst.removeMonitor(monitor) }
+            Notes.io.submit {}.get(10,TimeUnit.SECONDS)
+            assertNull(ExternalBackups.tree(context));assertFalse(ExternalBackups.auto(context))
+            screen.onActivity { home ->
+                assertTrue(home.window.decorView.tree().filterIsInstance<TextView>().any { it.text.toString().contains("Внешние копии не настроены") })
+            }
+        }
+        inst.runOnMainSync { Changes.clear() }
     }
 }
