@@ -451,7 +451,7 @@ class Home : Desk() {
             box.background = tile
             val key = s.optString("photo")
             if (s.photoVisible()) backgroundPhoto(box,key,s,tile,item.id)
-            val band=s.titleBand(bg)
+            val band=s.titleBand(tints[5])
             val titleColor=s.titleInk(band,fg)
             val top = row().apply {
                 setBackgroundColor(band)
@@ -671,7 +671,7 @@ class Home : Desk() {
                 actions["Иконка"] = { prompt("Иконка",cards.first().style.json().optString("icon")) { value ->
                     style(ids) { put("icon",value) }
                 } }
-            } else actions["Фон карточки"] = {
+            } else actions["Фон содержимого"] = {
                 val example=cards.first()
                 backgroundMenu(example.style.json(),tints[example.color],example.title,example.preview.take(240),{ values -> applyBackground(ids,values) },
                     { photoTargets=ids; imagePicker(21) }, { customize(ids,cards.first()) })
@@ -683,7 +683,7 @@ class Home : Desk() {
                     else style(ids) { remove("titlePhoto") }
                 }
             }
-            if (cards.none { it.folder }) actions["Цвет заголовка"]={
+            if (cards.none { it.folder }) actions["Цвет шапки"]={
                 titleMenu(cards.first().style.json()) { values -> applyBackground(ids,values) }
             }
             actions["Теги"] = {
@@ -723,7 +723,7 @@ class Home : Desk() {
         val common=when {
             page==TRASH -> listOf("Восстановить","Удалить навсегда","Выделить")
             one?.folder==true -> listOf("Добавить заметки","Переименовать","Цвет папки","В папку","Вынуть из папки","Выделить","Удалить")
-            else -> listOf("В папку","Вынуть из папки","Фон карточки","Цвет заголовка","Картинка заголовка","Выделить","В архив","Вернуть в заметки","Удалить")
+            else -> listOf("В папку","Вынуть из папки","Фон содержимого","Цвет шапки","Картинка заголовка","Выделить","В архив","Вернуть в заметки","Удалить")
         }
         commands(one?.title?.ifBlank { "Без названия" } ?: "Выбрано · ${ids.size}",actions,common)
     }

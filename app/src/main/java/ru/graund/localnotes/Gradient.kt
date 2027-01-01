@@ -10,14 +10,14 @@ import android.widget.*
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
-internal fun JSONObject.titleBand(base: Int, photo: Boolean = photoVisible()): Int {
+internal fun JSONObject.titleBand(defaultBase: Int): Int {
     if (has("titleBg")) return getInt("titleBg")
     if (optBoolean("plainTitle")) return Color.TRANSPARENT
-    if (photo) return Color.rgb(45,69,65)
-    // Keep the hue of the paper, with a visible step in lightness on either theme.
-    val light=Color.luminance(base)>.19
+    // An absent manual color means the independent neutral theme default, including
+    // old automatic headers restored from a v2 ZIP. Never derive it from body/photo.
+    val light=Color.luminance(defaultBase)>.19
     fun shade(n: Int) = if (light) n*78/100 else n+(255-n)*24/100
-    return Color.rgb(shade(Color.red(base)),shade(Color.green(base)),shade(Color.blue(base)))
+    return Color.rgb(shade(Color.red(defaultBase)),shade(Color.green(defaultBase)),shade(Color.blue(defaultBase)))
 }
 
 internal fun JSONObject.titleInk(band: Int, default: Int) =
@@ -62,7 +62,7 @@ internal fun Context.gradientEditor(style: JSONObject, base: Int, title: String,
         val config=JSONObject(style.toString()).put("bg",colors[0]).put("end",colors[1])
         preview.background=image?.let { photoLayers(tile,it,config) } ?: tile
         val inkColor=config.backgroundInk(colors[0],ink)
-        val band=config.titleBand(colors[0])
+        val band=config.titleBand(tints[5])
         heading.setBackgroundColor(band)
         heading.setTextColor(style.titleInk(band,inkColor))
         body.setTextColor(inkColor)

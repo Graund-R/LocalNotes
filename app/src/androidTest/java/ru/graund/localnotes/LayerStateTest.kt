@@ -32,7 +32,11 @@ class LayerStateTest {
             val legacy=JSONObject().put("photo",key).put("dim",130).put("fg",Color.WHITE).put("zoom",125)
                 .put("titlePhoto",key).put("titleBg",Color.YELLOW).put("icon","X").put("preview",2)
             db.patch(listOf(n.id)) { ContentValues().apply { put("style",legacy.toString()) } }
-            fun card()=db.cards().single()
+            val auto=Note(uid(),"Старая автоматическая полоса","Текст",2)
+            val legacyAuto=JSONObject().put("photo",key).put("dim",130).put("fg",Color.WHITE).put("bg",Color.RED)
+            db.save(auto)
+            db.patch(listOf(auto.id)) { ContentValues().apply { put("style",legacyAuto.toString()) } }
+            fun card()=db.cards().first { it.id==n.id }
             fun config()=card().style.json()
             fun change(values:ContentValues) { db.patch(listOf(n.id)) { it.backgroundValues(values) } }
             fun pixel(config:JSONObject,base:Int):Int {
@@ -70,6 +74,27 @@ class LayerStateTest {
             assertEquals("X",config().getString("icon"));assertEquals(2,config().getInt("preview"))
             Backup.restore(context,db,Uri.fromFile(old))
             assertEquals(legacy.toString(),config().toString());assertEquals(n,db.read(n.id))
+            val restoredAuto=db.cards().first { it.id==auto.id }.style.json()
+            assertEquals(legacyAuto.toString(),restoredAuto.toString())
+            val neutral=Color.LTGRAY
+            assertEquals(JSONObject().titleBand(neutral),restoredAuto.titleBand(neutral))
+            assertNotEquals(Color.rgb(45,69,65),restoredAuto.titleBand(neutral))
+            db.patch(listOf(auto.id)) { it.backgroundValues(ContentValues().apply { put("bg",Color.BLUE);put("end",Color.YELLOW) }) }
+            val changedAuto=db.cards().first { it.id==auto.id }.style.json()
+            assertEquals(Color.BLUE,changedAuto.getInt("bg"));assertFalse(changedAuto.has("titleBg"))
+            assertEquals(restoredAuto.titleBand(neutral),changedAuto.titleBand(neutral))
+            db.patch(listOf(auto.id)) { it.backgroundValues(ContentValues().apply { put("titleBg",Color.RED) }) }
+            assertEquals(Color.RED,db.cards().first { it.id==auto.id }.style.json().titleBand(neutral))
+            db.patch(listOf(auto.id)) { it.backgroundValues(ContentValues().apply { putNull("titleBg") }) }
+            val reset=db.cards().first { it.id==auto.id }.style.json()
+            assertFalse(reset.has("titleBg"));assertEquals(Color.BLUE,reset.getInt("bg"))
+            assertEquals(JSONObject().titleBand(neutral),reset.titleBand(neutral))
+            assertEquals(Color.YELLOW,config().titleBand(Color.RED))
+            db.patch(listOf(auto.id)) { ContentValues().apply { put("style",JSONObject(legacyAuto.toString()).put("plainTitle",true).toString()) } }
+            db.patch(listOf(auto.id)) { it.backgroundValues(ContentValues().apply { put("photoOpacity",50) }) }
+            val plain=db.cards().first { it.id==auto.id }.style.json()
+            assertTrue(plain.optBoolean("plainTitle"));assertEquals(Color.TRANSPARENT,plain.titleBand(Color.GREEN))
+
             Backup.restore(context,db,Uri.fromFile(updated))
             assertEquals(saved,config().toString());assertEquals(n,db.read(n.id));assertNotNull(context.bitmap(key,20))
         } finally { db.close();context.deleteDatabase(dbName);old.delete();updated.delete();photo.delete();image.recycle() }
