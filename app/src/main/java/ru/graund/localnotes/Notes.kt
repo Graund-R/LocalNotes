@@ -7,6 +7,8 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.util.concurrent.Executors
 
 internal class Notes(context: Context, dbName: String = "localnotes.db") : SQLiteOpenHelper(context, dbName, null, 2) {
+    private val appContext=context.applicationContext
+    private val primary=dbName=="localnotes.db"
     companion object {
         const val CHUNK = 32768
         val io = Executors.newSingleThreadExecutor()
@@ -66,6 +68,7 @@ internal class Notes(context: Context, dbName: String = "localnotes.db") : SQLit
             write("marks",note.marks)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
+        if (primary) ExternalBackups.changed(appContext)
     }
 
     private fun parts(id: String, table: String = "chunks") = readableDatabase.rawQuery("SELECT text FROM $table WHERE note=? ORDER BY pos", arrayOf(id))

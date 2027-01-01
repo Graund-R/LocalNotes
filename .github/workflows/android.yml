@@ -9,6 +9,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -27,12 +28,17 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Editor and storage checks on API 30
+        timeout-minutes: 10
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
           arch: x86_64
+          emulator-boot-timeout: 180
           script: |
-            ./gradlew :app:connectedDebugAndroidTest
+            adb shell getprop sys.boot_completed
+            timeout 150s ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=ru.graund.localnotes.ExternalBackupTest --info
+            cp -a app/build/reports/androidTests/ external-backup-test-report/
+            timeout 180s ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=ru.graund.localnotes.InteractionTest,ru.graund.localnotes.NotesTest,ru.graund.localnotes.UpgradeTest --info
             adb logcat -d -s LocalNotesBench:I > benchmarks.txt
       - uses: actions/upload-artifact@v4
         if: always()
@@ -40,4 +46,5 @@ jobs:
           name: android-test-results
           path: |
             benchmarks.txt
+            external-backup-test-report/
             app/build/reports/androidTests/
