@@ -18,6 +18,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import org.json.JSONArray
+import org.json.JSONObject
 
 /** A destination supplies both write and read-back; success always requires matching bytes. */
 internal interface BackupDestination {
@@ -61,8 +62,10 @@ internal object ExternalBackups {
         val previous=tree(ctx)
         if (previous==uri) { prefs(ctx).edit().remove("error").apply(); return }
         // Changing the destination never writes anything, and requires a separate opt-in for auto copies.
+        check(prefs(ctx).edit().clear().putString("tree",uri.toString()).putBoolean("auto",false).commit()) {
+            "Не удалось сохранить выбор папки; прежний доступ не освобождён"
+        }
         cancel(ctx)
-        prefs(ctx).edit().clear().putString("tree",uri.toString()).putBoolean("auto",false).commit()
         if (previous!=null) runCatching { ctx.contentResolver.releasePersistableUriPermission(previous,modes) }
     }
     fun status(ctx: Context): String {
@@ -81,7 +84,7 @@ internal object ExternalBackups {
     private fun stamp(time: Long) = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss-SSS",Locale.US).format(Date(time))
     fun enable(ctx: Context, enabled: Boolean) {
         if (enabled) require(tree(ctx)?.let { permitted(ctx,it) }==true) { "Сначала выберите доступную внешнюю папку" }
-        prefs(ctx).edit().putBoolean("auto",enabled).putBoolean("pending",enabled).remove("error").commit()
+        check(prefs(ctx).edit().putBoolean("auto",enabled).putBoolean("pending",enabled).remove("error").commit()) { "Не удалось сохранить настройки автокопий" }
         if (enabled) schedule(ctx) else cancel(ctx)
     }
     private fun scheduler(ctx: Context)=ctx.getSystemService(JobScheduler::class.java)
@@ -118,20 +121,22 @@ internal object ExternalBackups {
                 .putBoolean("pending",false).remove("error")
             if (automatic) {
                 val owned=runCatching { JSONArray(p.getString("ownedAuto","[]")) }.getOrDefault(JSONArray())
-                val entries=(0 until owned.length()).mapNotNull { owned.optString(it).takeIf(String::isNotBlank) }.toMutableList()
-                entries.add(result.document.uri)
+                val entries=(0 until owned.length()).mapNotNull { owned.optJSONObject(it) }.toMutableList()
+                entries.add(JSONObject().put("uri",result.document.uri).put("name",result.document.name).put("sha",result.sha).put("size",result.size))
                 val available=runCatching { dest.list().associateBy { it.uri } }.getOrNull()
-                if (available!=null) entries.removeAll { it !in available }
-                // Only delete IDs recorded from successful auto writes in this exact chosen tree.
+                if (available!=null) entries.removeAll { it.getString("uri") !in available }
+                // Provider document IDs can be reused. Verify both name and bytes before removing an old owned snapshot.
                 while (entries.size>KEEP) {
                     val oldest=entries.first()
-                    val doc=available?.get(oldest)
-                    if (doc!=null && doc.name.startsWith("LocalNotes-auto-") && runCatching { dest.remove(doc) }.getOrDefault(false)) entries.removeAt(0)
-                    else { edit.putString("error","Старая автокопия не удалена; новый ZIP проверен"); break }
+                    val doc=available?.get(oldest.getString("uri"))
+                    val same=doc!=null && doc.name==oldest.getString("name") && doc.name.startsWith("LocalNotes-auto-") &&
+                        runCatching { dest.input(doc).use { hash(it) } == (oldest.getLong("size") to oldest.getString("sha")) }.getOrDefault(false)
+                    if (same && doc!=null && runCatching { dest.remove(doc) }.getOrDefault(false)) entries.removeAt(0)
+                    else { edit.putString("error","Старая автокопия не удалена: её исходные байты не подтверждены");break }
                 }
                 edit.putString("ownedAuto",JSONArray(entries).toString())
             }
-            edit.commit()
+            check(edit.commit()) { "ZIP записан, но не удалось сохранить сведения о проверке; проверьте его вручную" }
             return result
         } catch (e: Exception) {
             p.edit().putString("error",e.message ?: "Не удалось записать ZIP").apply()
@@ -159,7 +164,7 @@ internal object ExternalBackups {
         var created: BackupDestination.Document? = null
         try {
             Backup.write(ctx,store,temp.outputStream())
-            temp.inputStream().use { Backup.inspect(it) }
+            Backup.verify(ctx,temp)
             val expected=temp.inputStream().use { hash(it) }
             val doc=dest.create(name).also { created=it }
             dest.output(doc).use { output -> temp.inputStream().use { it.copyTo(output) } }

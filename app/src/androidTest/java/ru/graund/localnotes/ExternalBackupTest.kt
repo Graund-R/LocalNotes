@@ -102,6 +102,35 @@ class ExternalBackupTest {
         assertTrue(prefs.getString("error","")!!.contains("не найден"))
         assertTrue(File(Uri.parse(manual.document.uri).path!!).exists())
     }
+    @Test fun missingReferencedPhotoRejectsCopyBeforeWritingAndPreservesPrevious() = withStore { db,folder ->
+        val note=Note(uid(),"Данные","Текст",0)
+        db.save(note)
+        val fake=FakeFolder(folder)
+        val first=ExternalBackups.writeTo(context,db,fake,false)
+        val previous=File(Uri.parse(first.document.uri).path!!)
+        val original=previous.readBytes()
+        val key=uid()
+        val missing=note.copy(body=OBJECT,marks=org.json.JSONArray().put(org.json.JSONObject().put("k","photo").put("id",uid()).put("file",key).put("a",0).put("b",1)).toString())
+        db.save(missing,forceHistory=true)
+        assertTrue(runCatching { ExternalBackups.writeTo(context,db,fake,false) }.isFailure)
+        assertEquals(1,folder.listFiles()!!.size);assertArrayEquals(original,previous.readBytes())
+        // Missing historical photo must also prevent declaring a restorable copy.
+        db.save(note,forceHistory=true)
+        assertTrue(runCatching { ExternalBackups.writeTo(context,db,fake,false) }.isFailure)
+        assertArrayEquals(original,previous.readBytes())
+    }
+    @Test fun modifiedOlderAutoFileIsNeverDeleted() = withStore { db,folder ->
+        val prefs=ExternalBackups.prefs(context);val fake=FakeFolder(folder)
+        db.save(Note(uid(),"Данные","Текст",0))
+        prefs.edit().putBoolean("auto",true).putBoolean("pending",true).commit()
+        val oldest=ExternalBackups.write(context,db,true,fake)!!
+        val foreign=File(Uri.parse(oldest.document.uri).path!!).apply { writeText("replaced independently") }
+        repeat(9) {
+            prefs.edit().putBoolean("pending",true).commit()
+            assertNotNull(ExternalBackups.write(context,db,true,fake))
+        }
+        assertEquals("replaced independently",foreign.readText())
+    }
     @Test fun rejectedOrRevokedFolderDoesNotSetUpOrClaimSuccess() = withStore { db,_ ->
         val cloud=Uri.parse("content://com.example.cloud/tree/documents")
         val local=Uri.parse("content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FLocalNotes")
